@@ -1,223 +1,224 @@
-# 高速精密电主轴多传感器故障诊断实验报告与模型选型结论
+# Multi-Sensor Fault Diagnosis for High-Speed Precision Motorized Spindles: Benchmark & Model Selection
 
-> **基准性质**：**Synthetic Physics-Informed Benchmark（合成物理机理基准数据集）**  
-> **实验日期**：2026-12-19 ~ 2026-12-20  
-> **数据集**：`spindle_fault_diagnosis_clean.csv`（2,000 样本 × 11 维特征 + 4 类状态标签）  
-> **统一划分协议**：分层抽样 `8:1:1`（`Train=1,600 / Val=200 / Test=200`，独立 `torch.Generator(seed=42)`）  
-> **主选型指标**：`Test Macro-F1`（辅以高风险少数类 `Class 3: Lubrication_Anomaly` 召回率）
+**English** | [简体中文](./README.zh-CN.md)
 
----
-
-## 执行摘要（Executive Summary）
-
-本实验针对精密数控机床高速电主轴在变转速、变负载工况下的 **4 分类早期故障诊断**任务（Synthetic Physics-Informed Benchmark），在同一份严格分层、零数据泄漏的测试集（200 条）上，系统对比了 **线性模型、多项式/物理机理特征工程、单棵决策树、随机森林（Bagging）、XGBoost（GBDT / Boosting）、原生 PyTorch 神经网络（MLP）** 共计 **11 组实验配置**（含两项关键消融实验与物理残差 × GBDT 融合实验）。
-
-- **核心量化结论**：纯线性逻辑回归基线在非线性耦合边界上明显欠拟合（`Test Macro-F1 = 0.7710`，L-BFGS 精确解 `0.7809`）；引入二阶多项式展开（`2A`, 77 维）、领域物理残差特征工程（`2B`, 20 维）、随机森林集成（`RF`, 300 树）、3 层 PyTorch MLP、**XGBoost 原始 11 维（`5A`）** 与 **XGBoost + 2B 物理残差 20 维（`5B`）** 后，`Test Macro-F1` 分别跃升至 **`0.9338`**、**`0.9258`**、**`0.9256`**、**`0.9381`**、**`0.9400`** 与 **`0.9427`**（全场最高，较线性基线提升 **`+17.17%`**）。
-- **核心几何洞察**：原始坐标系下，树模型（轴平行阶梯切分）在“L 型双分支”的轴承磨损（`Class 1`）上占优（`RF` 达 **`95.45%`**）；`MLP` 与含油压残差平方项的 `2B`（平滑非线性/二次曲面）在“45° 斜带双翼”的润滑异常（`Class 3`）上达 **`95.83%`**。而将 `2B` 物理残差直接输入 XGBoost（实验 `5B`）后，二次残差将斜带边界“拉直”为轴平行切分，**同时兼得 `Class 1 = 95.45%` 与 `Class 3 = 95.83%` 双冠召回率**，验证集（`0.9215`）与测试集（`0.9427`）双双登顶。
-- **工程落地选型**：综合最高精度与双关键故障类防漏报主推 **`XGBoost 5B（20 维物理残差）`**；免手工特征端到端概率校准最优推荐 **`3-Layer PyTorch MLP`**（`Test Loss = 0.1902` 全场最低）；嵌入式 PLC 边缘部署与强可解释场景主推 **`2B 物理残差逻辑回归`**（仅 **84 参数**、特征精简 74%）；免预处理快速交付/原始脏数据场景推荐 **`XGBoost 5A（11 维原始）`** 或 **`10 维去湿度随机森林`**。
+> **Benchmark Type**: **Synthetic Physics-Informed Benchmark**  
+> **Experiment Date**: 2026-12-19 ~ 2026-12-20  
+> **Dataset**: `spindle_fault_diagnosis_clean.csv` (2,000 samples × 11 features + 4 fault classes)  
+> **Split Protocol**: Stratified `8:1:1` (`Train=1,600 / Val=200 / Test=200`, isolated `torch.Generator(seed=42)`)  
+> **Primary Metric**: `Test Macro-F1` (complemented by high-risk minority class `Class 3: Lubrication_Anomaly` Recall)
 
 ---
 
-## 1. 课题背景、数据集画像与评估体系
+## Executive Summary
 
-### 1.1 任务与数据特征画像
-本数据集为面向高速精密电主轴多传感器台架构造的 **Synthetic Physics-Informed Benchmark（合成物理机理基准数据集）**，内含清晰的非线性机电耦合边界与环境冗余噪声列，用于系统性检验不同模型家族的归纳偏置与特征工程价值。数据已完成基础缺失值填补与异常值清洗（无 `NaN/Inf`，共 2,000 条样本，随机打乱）。11 个连续输入特征横跨约 **6 个数量级**（`spindle_rpm` 量级 $10^4$ vs `axial_shift_mm` 量级 $10^{-2}$）：
+This benchmark systematically evaluates **4-class early fault diagnosis** for high-speed precision CNC motorized spindles under varying speed and load conditions (Synthetic Physics-Informed Benchmark). On the exact same strictly stratified, zero-leakage test set (`N=200`), we compare **11 experimental configurations** spanning **linear baselines, polynomial / physics-informed feature engineering, single decision trees, Random Forest (Bagging), XGBoost (GBDT / Boosting), and a native PyTorch MLP**, including two key ablation studies and a physics-residual × GBDT fusion experiment.
 
-| 特征列名 | 物理含义 | 单位 | 实测范围 | 备注 |
+- **Key Quantitative Results**: The pure linear logistic regression baseline clearly underfits nonlinearly coupled boundaries (`Test Macro-F1 = 0.7710`; exact L-BFGS solution `0.7809`). With degree-2 polynomial expansion (`2A`, 77D), physics-informed residual feature engineering (`2B`, 20D), Random Forest (`RF`, 300 trees), a 3-layer PyTorch MLP, **XGBoost on raw 11D features (`5A`)**, and **XGBoost + 2B physics residuals (`5B`, 20D)**, `Test Macro-F1` jumps to **`0.9338`**, **`0.9258`**, **`0.9256`**, **`0.9381`**, **`0.9400`**, and **`0.9427`**, respectively (**`+17.17%`** over the linear baseline).
+- **Key Geometric Insight**: In raw coordinates, tree models (axis-aligned step splits) excel on the "reverse-L two-branch" bearing wear region (`Class 1`, `RF` hits **`95.45%`** Recall), while `MLP` and `2B` with squared pressure residual (smooth nonlinear / quadratic surfaces) dominate the "45° diagonal double-wing" lubrication anomaly (`Class 3`, **`95.83%`** Recall). Feeding `2B` physics residuals directly into XGBoost (`5B`) straightens the diagonal boundaries into axis-aligned splits, **simultaneously achieving `Class 1 = 95.45%` and `Class 3 = 95.83%` Recall** and ranking #1 on both `Val Macro-F1` (`0.9215`) and `Test Macro-F1` (`0.9427`).
+- **Deployment Recommendation**: Use **`XGBoost 5B (20D physics residuals)`** for highest overall accuracy and dual-class fault recall; **`3-Layer PyTorch MLP`** for feature-engineering-free end-to-end probability calibration (lowest `Test Loss = 0.1902`); **`2B Physics-Residual Logistic Regression`** for ultra-compact PLC edge deployment and interpretability (only **84 parameters**, 74% fewer features than `2A`); and **`XGBoost 5A (11D raw)`** or **`10D RF (humidity removed)`** for rapid zero-preprocessing delivery on raw/noisy readings.
+
+---
+
+## 1. Problem Formulation, Dataset Profile & Evaluation Protocol
+
+### 1.1 Task & Feature Profile
+This dataset is a **Synthetic Physics-Informed Benchmark** simulating a multi-sensor test rig for high-speed precision motorized spindles, intentionally incorporating nonlinear electromechanical couplings and an uninformative environmental noise column to rigorously test model inductive biases and feature engineering value. Basic cleaning has already been applied (no `NaN`/`Inf`, 2,000 shuffled samples). The 11 continuous features span roughly **6 orders of magnitude** (`spindle_rpm` at $10^4$ vs. `axial_shift_mm` at $10^{-2}$):
+
+| Feature Name | Physical Meaning | Unit | Measured Range | Notes |
 | :--- | :--- | :---: | :---: | :--- |
-| `spindle_rpm` | 主轴实时转速 | `rpm` | `2000 ~ 17980` | 工况控制量（$10^3 \sim 10^4$ 量级） |
-| `load_torque_nm` | 切削负载扭矩 | `N·m` | `10.06 ~ 82.00` | 工况控制量 |
-| `vibration_rms_g` | 径向振动均方根加速度 | `g` | `0.080 ~ 4.579` | 受转速与结构共振区非线性影响 |
-| `hf_kurtosis` | 高频冲击峭度因子 | 无量纲 | `1.500 ~ 10.301` | 对高频瞬态冲击敏感 |
-| `bearing_temp_c` | 前轴承外圈实测温度 | `°C` | `28.00 ~ 118.00` | 受热负荷与润滑冷却共同作用 |
-| `motor_current_a` | 主轴驱动相电流 | `A` | `3.34 ~ 38.00` | 反映输出功率与附加摩擦阻力 |
-| `acoustic_emission_db` | 高频声发射能量级 | `dB` | `46.91 ~ 86.03` | 对微裂纹扩展与干摩擦敏感 |
-| `lube_pressure_kpa` | 油气润滑供油压力 | `kPa` | `95.0 ~ 520.0` | 需与当前功率匹配，过低/过高均异常 |
-| `oil_debris_ppm` | 回油金属磨粒浓度 | `ppm` | `20.26 ~ 240.47` | 反映疲劳剥落与磨损累积 |
-| `axial_shift_mm` | 轴向微位移（带正负号） | `mm` | `-0.04007 ~ +0.04796` | 双向位移读数（$10^{-2}$ 量级） |
-| `ambient_humidity_pct` | 测试舱环境相对湿度 | `%` | `25.0 ~ 85.0` | 同步记录的环境辅助字段 |
+| `spindle_rpm` | Real-time spindle speed | `rpm` | `2000 ~ 17980` | Operating condition ($10^3 \sim 10^4$ scale) |
+| `load_torque_nm` | Cutting load torque | `N·m` | `10.06 ~ 82.00` | Operating condition |
+| `vibration_rms_g` | Radial RMS vibration acceleration | `g` | `0.080 ~ 4.579` | Nonlinearly affected by speed & resonance |
+| `hf_kurtosis` | High-frequency impact kurtosis | dimensionless | `1.500 ~ 10.301` | Sensitive to transient high-freq impacts |
+| `bearing_temp_c` | Front bearing outer-ring temperature | `°C` | `28.00 ~ 118.00` | Driven by thermal load & lubrication cooling |
+| `motor_current_a` | Spindle drive phase current | `A` | `3.34 ~ 38.00` | Reflects output power & parasitic drag |
+| `acoustic_emission_db` | High-frequency acoustic emission energy | `dB` | `46.91 ~ 86.03` | Sensitive to micro-cracks & dry friction |
+| `lube_pressure_kpa` | Oil-air lubrication supply pressure | `kPa` | `95.0 ~ 520.0` | Must match power; too low/high is anomalous |
+| `oil_debris_ppm` | Return-oil metallic wear debris | `ppm` | `20.26 ~ 240.47` | Reflects fatigue spalling & wear accumulation |
+| `axial_shift_mm` | Signed axial micro-displacement | `mm` | `-0.04007 ~ +0.04796` | Bidirectional reading ($10^{-2}$ scale) |
+| `ambient_humidity_pct` | Test-chamber relative humidity | `%` | `25.0 ~ 85.0` | Auxiliary environmental channel |
 
-### 1.2 目标类别分布（轻度类别不平衡）
+### 1.2 Target Class Distribution (Mild Class Imbalance)
 
-| 标签值 | 类别名称 | 物理状态说明 | 全量样本数（占比） | Test 样本数 |
+| Label | Class Name | Physical State | Total Samples (Ratio) | Test Samples |
 | :---: | :--- | :--- | :---: | :---: |
-| `0` | `Normal` | 正常运行（含正常切削瞬态波动） | 960（48.0%） | 96 |
-| `1` | `Bearing_Wear` | 轴承疲劳磨损（早期微点蚀 + 中后期剥落） | 440（22.0%） | 44 |
-| `2` | `Rotor_Imbalance` | 转子动不平衡与轴系对中偏差 | 360（18.0%） | 36 |
-| `3` | `Lubrication_Anomaly` | 润滑异常（高风险少数类：欠压干摩擦 / 过压搅油） | 240（12.0%） | 24 |
+| `0` | `Normal` | Normal operation (including transient cutting fluctuations) | 960 (48.0%) | 96 |
+| `1` | `Bearing_Wear` | Bearing fatigue wear (early micro-pitting + later spalling) | 440 (22.0%) | 44 |
+| `2` | `Rotor_Imbalance` | Rotor dynamic imbalance & shaft misalignment | 360 (18.0%) | 36 |
+| `3` | `Lubrication_Anomaly` | Lubrication anomaly (high-risk minority: under-pressure dry friction / over-pressure churning) | 240 (12.0%) | 24 |
 
-### 1.3 评估指标选型依据
-本课题不以单一 `Accuracy` 作为唯一标准：在 `48% / 22% / 18% / 12%` 的不平衡分布下，即便模型全部盲猜 `Normal` 也能获得 `48.00%` 的准确率（详见第 5.1 节消融实验）。因此本报告确立双层评估标准：
-1. **主选型指标：`Test Macro-F1`**——对 4 个类别赋予相等权重，公平衡量各故障类型的综合判别能力；
-2. **关键业务红线：少数类 `Class 3` 与复杂机械类 `Class 2` 的 Recall**——润滑异常（`Class 3`）若漏报，将直接引发主轴热胶合与抱死事故，工程停机代价远高于误报巡检代价。
-
----
-
-## 2. 探索性数据分析（EDA）与建模几何假设
-
-在构建非线性模型之前，先通过 [EDA.py](./EDA/EDA.py) 绘制了三组核心物理关系的分布图（下图），直接暴露出纯线性超平面无法切分的三种典型非线性几何结构：
-
-![EDA 关键物理特征分布图](./EDA/EDA.png)
-
-1. **左图（`axial_shift_mm` 箱线图）——“均值不变、双向展宽”结构**：`Class 0/1/3` 均集中于零点附近（约 `-0.02 ~ +0.02 mm`）；而 `Class 2` 中位数仍在 `0` 附近，却同时向正负两翼大幅发散（`-0.040 ~ +0.048 mm`）。单一线性阈值最多切出一侧，**理论上会丢失约一半的 `Class 2` 样本**。
-2. **中图（`lube_pressure_kpa` vs `spindle_rpm * load_torque_nm`）——“斜带上下双翼”结构**：正常工况（`0/1/2`）沿功率代理项 `rpm * torque` 呈斜向条带分布；而高风险 `Class 3`（青色）同时包夹在该斜带的**上方（过压搅油）与下方（欠压干摩擦）**。单一线性超平面无法同时切开双翼，需引入二次偏离距离或平滑非线性曲面。
-3. **右图（`hf_kurtosis` vs `oil_debris_ppm`）——“反 L 型双分支”结构**：`Class 1`（红色）呈鲜明的两阶段演化——早期微点蚀表现为**高峭度、低磨粒**（左上分支），中后期剥落表现为**峭度回落、高磨粒**（右下分支），将 `0/2/3` 包围在左下角，需依赖二次交互项或树模型的正交分段切分。
-
-> **核心实验假设**：纯线性模型必将在 `Class 2` 与 `Class 3` 上严重失守；引入二阶特征工程（`2A` / `2B`）、树集成（`RF` / `XGBoost`）或 `MLP` 均应带来大幅 `Macro-F1` 跃升，且不同模型在 `Class 1`（L 型）与 `Class 3`（斜带双翼）上会呈现由“决策边界几何形态”决定的互补优势；若把 `2B` 残差特征喂给 `XGBoost`，则有望同时打通两类边界优势。
+### 1.3 Evaluation Metric Rationale
+Accuracy alone is misleading under a `48% / 22% / 18% / 12%` distribution—predicting `Normal` for every sample still achieves `48.00%` accuracy (see Ablation A in Section 5.1). We therefore enforce a two-tier evaluation criterion:
+1. **Primary metric — `Test Macro-F1`**: Assigns equal weight to all 4 classes to fairly evaluate balanced diagnostic capability.
+2. **Operational guardrail — Recall on minority `Class 3` and complex mechanical `Class 2`**: Missing a lubrication anomaly (`Class 3`) risks thermal seizure and catastrophic spindle damage, making false negatives far costlier than false-positive inspections.
 
 ---
 
-## 3. 实验协议与零数据泄漏保障（Zero-Leakage Protocol）
+## 2. Exploratory Data Analysis (EDA) & Geometric Hypotheses
 
-为确保所有模型在**完全公平**的起跑线上横向对比，全部实验脚本均统一调用 [utils.py](./utils.py)：
+Before building nonlinear models, [EDA.py](./EDA/EDA.py) plots three core physical relationships that immediately expose nonlinear geometries impossible for a single linear hyperplane to separate:
 
-1. **统一分层切分**：采用独立的 `torch.Generator().manual_seed(42)` 实现分层 `8:1:1` 抽样（`Train=1,600 / Val=200 / Test=200`），避免全局随机状态串扰，保证 **11 组实验评估的是完全同一批 200 条测试样本**。
-2. **严守 Train-only `fit` 铁律**：
-   - Z-score 均值与标准差（`Logistic_Regression.py`、`Neural_network.py`）仅在 `X_train` 上计算，再用于变换 `Val` / `Test`；
-   - 二阶多项式展开 `PolynomialFeatures` 与二次 `StandardScaler`（`Polynomial/2A.py`）仅在 `X_train` 上 `fit`；
-   - `2B` 物理残差基准回归器（`reg_lube`、`reg_axial`）在 `Polynomial/2B.py` 与 `Trees/GBDT.py`（实验 5B）中均严格仅在 `X_train_np` 上拟合，然后对 `Val` / `Test` 只执行 `predict`；
-   - 树模型（`Single_Decision_tree.py`、`RandomForest.py`、`GBDT.py`）统一设 `standardize=False`，保留原始物理量纲与阈值可解释性。
-3. **严格区分 `Val` 与 `Test`**：网格搜索超参、`XGBoost` 早停、验证集置换重要性分析、MLP 早停最佳 Checkpoint 保存（`copy.deepcopy(model.state_dict())`）全部**仅观察 `Val Set`**；`Test Set` 仅在模型定型后执行一次盲测。
+![EDA Key Physical Feature Distributions](./EDA/EDA.png)
 
-### 项目代码结构清单
+1. **Left (`axial_shift_mm` boxplot) — "Same mean, bidirectional spread"**: `Class 0/1/3` cluster near zero (`-0.02 ~ +0.02 mm`), whereas `Class 2` keeps its median near `0` while fanning out symmetrically in both directions (`-0.040 ~ +0.048 mm`). A single linear threshold captures at most one tail, **losing roughly half of `Class 2` theoretically**.
+2. **Center (`lube_pressure_kpa` vs. `spindle_rpm * load_torque_nm`) — "Diagonal band with upper/lower wings"**: Normal states (`0/1/2`) lie along a sloped power-proxy band `rpm * torque`, while high-risk `Class 3` (cyan) brackets both **above (over-pressure churning)** and **below (under-pressure dry friction)** the band. Separating both wings requires a quadratic deviation term or smooth nonlinear surface.
+3. **Right (`hf_kurtosis` vs. `oil_debris_ppm`) — "Reverse-L two-branch"**: `Class 1` (red) evolves in two stages—early micro-pitting with **high kurtosis, low debris** (top-left branch) and later spalling with **lower kurtosis, high debris** (bottom-right branch)—wrapping around `0/2/3` in the lower-left corner. This calls for quadratic interactions or orthogonal piecewise tree splits.
 
-| 文件路径 | 职责说明 |
+> **Core Experimental Hypothesis**: Pure linear models will fail heavily on `Class 2` and `Class 3`. Introducing second-order features (`2A` / `2B`), tree ensembles (`RF` / `XGBoost`), or `MLP` should yield substantial `Macro-F1` gains, with complementary advantages across `Class 1` (reverse-L) and `Class 3` (diagonal wings) dictated by boundary geometry. Feeding `2B` residual features into `XGBoost` should unify both advantages.
+
+---
+
+## 3. Experimental Protocol & Zero-Leakage Guarantee
+
+To guarantee a **strictly fair apples-to-apples comparison**, every experiment script imports [utils.py](./utils.py):
+
+1. **Unified Stratified Split**: An isolated `torch.Generator().manual_seed(42)` performs stratified `8:1:1` splitting (`Train=1,600 / Val=200 / Test=200`), preventing global RNG drift and guaranteeing **all 11 configurations are evaluated on the exact same 200 test samples**.
+2. **Strict Train-only `fit` Discipline**:
+   - Z-score mean and std (`Logistic_Regression.py`, `Neural_network.py`) are computed solely on `X_train`, then applied to `Val` / `Test`;
+   - Degree-2 `PolynomialFeatures` and secondary `StandardScaler` (`Polynomial/2A.py`) are `fit` solely on `X_train`;
+   - `2B` physical baseline regressors (`reg_lube`, `reg_axial`) in both `Polynomial/2B.py` and `Trees/GBDT.py` (Experiment `5B`) are fit strictly on `X_train_np`, with `Val` / `Test` receiving `predict` only;
+   - Tree models (`Single_Decision_tree.py`, `RandomForest.py`, `GBDT.py`) set `standardize=False` to preserve raw physical units and interpretable split thresholds.
+3. **Strict `Val` vs. `Test` Separation**: Hyperparameter grid search, `XGBoost` early stopping, validation permutation importance, and MLP best-checkpoint selection (`copy.deepcopy(model.state_dict())`) **only observe `Val Set`**. `Test Set` is touched exactly once after model selection.
+
+### Repository Structure
+
+| File Path | Responsibility |
 | :--- | :--- |
-| [utils.py](./utils.py) | 统一随机种子、分层 `8:1:1` 划分、Train-only 标准化、完整多分类指标与混淆矩阵打印 |
-| [requirements.txt](./requirements.txt) | 跨平台精简核心依赖清单（6 个实际导入包，已移除无关依赖与 macOS 专属包） |
-| [EDA/EDA.py](./EDA/EDA.py) | 类别分布检查、物理交互项构造与三大非线性特征关系绘图（产出 `EDA/EDA.png`） |
-| [Logistic_Regression.py](./Logistic_Regression.py) | 11 维线性基线（PyTorch `SGD+Momentum` 与 `sklearn L-BFGS` 精确解交叉核查） |
-| [Polynomial/2A.py](./Polynomial/2A.py) | 77 维全量二阶多项式逻辑回归 + Top-15/Bottom-10 权重可解释性分析（产出 `2A_top15_features.png`） |
-| [Polynomial/2B.py](./Polynomial/2B.py) | 20 维物理机理精简与残差特征工程逻辑回归 |
-| [Trees/Single_Decision_tree.py](./Trees/Single_Decision_tree.py) | 未剪枝自由生长（3A）vs 验证集网格剪枝（3B）决策树偏差-方差诊断 |
-| [Trees/RandomForest.py](./Trees/RandomForest.py) | 300 树随机森林调优、MDI vs Val 置换重要性审计（产出 `RF_feature_importances.png`）与去湿度消融 |
-| [Trees/GBDT.py](./Trees/GBDT.py) | XGBoost 网格搜索与早停（实验 `5A` 11 维原始 + Gain 重要性审计；实验 `5B` 20 维 2B 物理残差融合） |
-| [Neural_network.py](./Neural_network.py) | 原生 PyTorch 3 层 MLP（`11→128→64→32→4` + `Dropout` + `AdamW` + Val Loss Checkpoint） |
-| [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) | MLP 标准化消融实验（`std=True` vs `False`）与 Top-4 非线性模型共同错题集物理归因 |
+| [utils.py](./utils.py) | Seed control, stratified `8:1:1` split, Train-only standardization, full multi-class metrics & confusion matrix reporter |
+| [requirements.txt](./requirements.txt) | Slim cross-platform core dependencies (6 imported packages; bloat & macOS-only `appnope` removed) |
+| [EDA/EDA.py](./EDA/EDA.py) | Class balance audit, power-proxy construction, and 3-panel nonlinear geometry plot (`EDA/EDA.png`) |
+| [Logistic_Regression.py](./Logistic_Regression.py) | 11D linear baseline (PyTorch `SGD+Momentum` cross-checked against exact `sklearn L-BFGS` solution) |
+| [Polynomial/2A.py](./Polynomial/2A.py) | 77D full degree-2 polynomial LR + Top-15 / Bottom-10 weight analysis (`2A_top15_features.png`) |
+| [Polynomial/2B.py](./Polynomial/2B.py) | 20D compact physics-informed residual feature engineering LR |
+| [Trees/Single_Decision_tree.py](./Trees/Single_Decision_tree.py) | Unpruned tree (`3A`) vs. validation-pruned tree (`3B`) bias-variance diagnostic |
+| [Trees/RandomForest.py](./Trees/RandomForest.py) | 300-tree RF tuning, MDI vs. Val permutation importance audit (`RF_feature_importances.png`), and humidity ablation |
+| [Trees/GBDT.py](./Trees/GBDT.py) | XGBoost grid search + early stopping (`5A`: 11D raw + Gain importance audit; `5B`: 20D `2B` physics-residual fusion) |
+| [Neural_network.py](./Neural_network.py) | Native PyTorch 3-layer MLP (`11→128→64→32→4` + `Dropout` + `AdamW` + Val Loss checkpointing) |
+| [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) | MLP standardization ablation (`std=True` vs. `False`) and Top-4 nonlinear model shared error-set attribution |
 
 ---
 
-## 4. 全模型横向盲测总表与深度对比剖析
+## 4. Full Benchmark Comparison & Causal Analysis
 
-### 4.1 统一测试集（N=200）横向对比总表
+### 4.1 Master Test-Set Comparison Table (`N=200`)
 
-| 模型家族 | 实验配置 | 特征维数 | 参数量 / 树规模 | Val Loss / VaF1 | Test Loss | Test Acc | **Test Macro-F1** | W-F1 | R(C0) | R(C1) | R(C2) | R(C3) |
+| Model Family | Configuration | Features | Params / Trees | Val Loss / VaF1 | Test Loss | Test Acc | **Test Macro-F1** | W-F1 | R(C0) | R(C1) | R(C2) | R(C3) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 线性基线 | PyTorch LR (`SGD+Mom`) | 11 | 48 | `0.4702` | `0.5941` | 80.00% | **0.7710** | 0.7944 | 92.71% | 79.55% | 58.33% | 62.50% |
-| 线性基线 | sklearn LR (`L-BFGS`) | 11 | 48 | `0.4705` | `0.5958` | 80.50% | **0.7809** | 0.8001 | 92.71% | 79.55% | 58.33% | 66.67% |
-| 树模型 | Decision Tree 3B (剪枝 `d=14, leaf=10`) | 11 | 50 叶 | VaF1 `0.8516` | — | 87.50% | **0.8586** | 0.8737 | 90.62% | 93.18% | 83.33% | 70.83% |
-| 树模型 | Decision Tree 3A (未剪枝 `d=21`) | 11 | 150 叶 | VaF1 `0.8108` | — | 89.00% | **0.8825** | 0.8892 | 93.75% | 90.91% | 77.78% | 83.33% |
-| 树集成 (Bagging) | **Random Forest (11 维)** | 11 | 300 树 (`d=18, leaf=1`) | VaF1 `0.8954` | — | 93.00% | **0.9256** | 0.9296 | 96.88% | **95.45%** | 86.11% | 83.33% |
-| 树集成 (Bagging) | Random Forest (10 维去湿度) | 10 | 300 树 (`d=14, leaf=2`) | VaF1 `0.8971` | — | 92.50% | **0.9204** | 0.9245 | 96.88% | **95.45%** | 83.33% | 83.33% |
-| 特征工程 | **Polynomial LR 2B (物理残差)** | **20** | **84** | `0.1932` | `0.1907` | 92.50% | **0.9258** | 0.9250 | 93.75% | 90.91% | 88.89% | **95.83%** |
-| 特征工程 | **Polynomial LR 2A (全量二阶)** | 77 | 312 | `0.1733` | `0.1937` | 93.50% | **0.9338** | 0.9349 | 96.88% | 90.91% | **91.67%** | 87.50% |
-| 神经网络 | **3-Layer PyTorch MLP (`std=True`)** | 11 | 12,004 | **`0.1597`** | **`0.1902`** | 93.50% | **0.9381** | 0.9349 | 96.88% | 90.91% | 86.11% | **95.83%** |
-| 树集成 (Boosting) | **XGBoost 5A (11 维原始)** | 11 | 654 树 (`d=3, lr=0.03`) | VaF1 `0.9067` / `0.2373` | `0.2038` | **94.00%** | **0.9400** | 0.9399 | 96.88% | 93.18% | 88.89% | 91.67% |
-| 物理残差 × Boosting | **XGBoost 5B (20 维 2B 物理残差)** | **20** | 228 树 (`d=3, lr=0.05`) | VaF1 **`0.9215`** / `0.2421` | `0.2027` | **94.00%** | **`0.9427`** | **0.9401** | 94.79% | **95.45%** | 88.89% | **95.83%** |
+| Linear Baseline | PyTorch LR (`SGD+Mom`) | 11 | 48 | `0.4702` | `0.5941` | 80.00% | **0.7710** | 0.7944 | 92.71% | 79.55% | 58.33% | 62.50% |
+| Linear Baseline | sklearn LR (`L-BFGS`) | 11 | 48 | `0.4705` | `0.5958` | 80.50% | **0.7809** | 0.8001 | 92.71% | 79.55% | 58.33% | 66.67% |
+| Decision Tree | Decision Tree 3B (pruned `d=14, leaf=10`) | 11 | 50 leaves | VaF1 `0.8516` | — | 87.50% | **0.8586** | 0.8737 | 90.62% | 93.18% | 83.33% | 70.83% |
+| Decision Tree | Decision Tree 3A (unpruned `d=21`) | 11 | 150 leaves | VaF1 `0.8108` | — | 89.00% | **0.8825** | 0.8892 | 93.75% | 90.91% | 77.78% | 83.33% |
+| Tree Ensemble (Bagging) | **Random Forest (11D)** | 11 | 300 trees (`d=18, leaf=1`) | VaF1 `0.8954` | — | 93.00% | **0.9256** | 0.9296 | 96.88% | **95.45%** | 86.11% | 83.33% |
+| Tree Ensemble (Bagging) | Random Forest (10D, no humidity) | 10 | 300 trees (`d=14, leaf=2`) | VaF1 `0.8971` | — | 92.50% | **0.9204** | 0.9245 | 96.88% | **95.45%** | 83.33% | 83.33% |
+| Feature Eng. | **Polynomial LR 2B (physics residuals)** | **20** | **84** | `0.1932` | `0.1907` | 92.50% | **0.9258** | 0.9250 | 93.75% | 90.91% | 88.89% | **95.83%** |
+| Feature Eng. | **Polynomial LR 2A (full degree-2)** | 77 | 312 | `0.1733` | `0.1937` | 93.50% | **0.9338** | 0.9349 | 96.88% | 90.91% | **91.67%** | 87.50% |
+| Neural Network | **3-Layer PyTorch MLP (`std=True`)** | 11 | 12,004 | **`0.1597`** | **`0.1902`** | 93.50% | **0.9381** | 0.9349 | 96.88% | 90.91% | 86.11% | **95.83%** |
+| Tree Ensemble (Boosting) | **XGBoost 5A (11D raw)** | 11 | 654 trees (`d=3, lr=0.03`) | VaF1 `0.9067` / `0.2373` | `0.2038` | **94.00%** | **0.9400** | 0.9399 | 96.88% | 93.18% | 88.89% | 91.67% |
+| Physics Residuals × Boosting | **XGBoost 5B (20D `2B` residuals)** | **20** | 228 trees (`d=3, lr=0.05`) | VaF1 **`0.9215`** / `0.2421` | `0.2027` | **94.00%** | **`0.9427`** | **0.9401** | 94.79% | **95.45%** | 88.89% | **95.83%** |
 
-> *注：PyTorch `Neural_network.py`（`Val Loss = 0.1642` 于第 30 轮日志快照打印）与 `ablation_and_error_analysis.py` 精确记录的最佳轮次均为第 18 轮（`Val Loss = 0.1597`），最终测试集盲测结果完全一致（`Test Loss = 0.1902`、`Acc = 93.50%`、`Macro-F1 = 0.9381`）。*
+> *Note: Both `Neural_network.py` (which prints the epoch-30 snapshot `Val Loss = 0.1642`) and `ablation_and_error_analysis.py` select the exact same best checkpoint at epoch 18 (`Val Loss = 0.1597`), yielding identical blind test results (`Test Loss = 0.1902`, `Acc = 93.50%`, `Macro-F1 = 0.9381`).*
 
-### 4.2 六大代表模型 `4×4` 混淆矩阵对照（行=True，列=Pred）
+### 4.2 Side-by-Side `4×4` Confusion Matrices for 6 Representative Models (Rows = True, Cols = Pred)
 
 ```text
-[1] 线性基线 (PyTorch LR, Macro-F1=0.7710)     [2] 2B 物理残差 LR (Macro-F1=0.9258)
+[1] Linear Baseline (PyTorch LR, F1=0.7710)     [2] 2B Physics-Residual LR (F1=0.9258)
 True\Pred   P0   P1   P2   P3                   True\Pred   P0   P1   P2   P3
 True 0      89    4    0    3                   True 0      90    4    0    2
 True 1       9   35    0    0                   True 1       3   40    1    0
-True 2      14    1   21    0  ← 漏报14条       True 2       4    0   32    0
-True 3       6    2    1   15  ← 漏报9条        True 3       1    0    0   23  ← 仅漏报1条
+True 2      14    1   21    0  <- 14 missed     True 2       4    0   32    0
+True 3       6    2    1   15  <- 9 missed      True 3       1    0    0   23  <- only 1 missed
 
-[3] 随机森林 (11 维, Macro-F1=0.9256)          [4] 3 层 PyTorch MLP (Macro-F1=0.9381)
+[3] Random Forest (11D, F1=0.9256)              [4] 3-Layer PyTorch MLP (F1=0.9381)
 True\Pred   P0   P1   P2   P3                   True\Pred   P0   P1   P2   P3
 True 0      93    3    0    0                   True 0      93    3    0    0
-True 1       2   42    0    0  ← 仅漏报2条      True 1       4   40    0    0
+True 1       2   42    0    0  <- only 2 missed True 1       4   40    0    0
 True 2       4    1   31    0                   True 2       4    1   31    0
-True 3       4    0    0   20  ← 漏报4条        True 3       1    0    0   23  ← 仅漏报1条
+True 3       4    0    0   20  <- 4 missed      True 3       1    0    0   23  <- only 1 missed
 
-[5] XGBoost 5A (11 维, Macro-F1=0.9400)        [6] XGBoost 5B (20 维物理残差, Macro-F1=0.9427)
+[5] XGBoost 5A (11D raw, F1=0.9400)             [6] XGBoost 5B (20D residuals, F1=0.9427)
 True\Pred   P0   P1   P2   P3                   True\Pred   P0   P1   P2   P3
 True 0      93    3    0    0                   True 0      91    4    0    1
-True 1       2   41    1    0                   True 1       2   42    0    0  ← 仅漏报2条
+True 1       2   41    1    0                   True 1       2   42    0    0  <- only 2 missed
 True 2       4    0   32    0                   True 2       4    0   32    0
-True 3       2    0    0   22  ← 精度100%       True 3       1    0    0   23  ← 仅漏报1条
+True 3       2    0    0   22  <- 100% Prec.    True 3       1    0    0   23  <- only 1 missed
 ```
 
-### 4.3 核心因果剖析
+### 4.3 Causal Analysis
 
-#### (1) 线性基线 (`0.7710`) → 全量二阶多项式 `2A` (`0.9338`)：特征工程验证 EDA 假设
-在模型结构完全不变（依然是单层 `nn.Linear`）的前提下，仅将输入从 11 维扩展至 77 维二阶特征，`Test Macro-F1` 便暴涨 **`+0.1628`**，直接逼近 1.2 万参数的 3 层神经网络。进一步检视 `2A` 最优验证集 Checkpoint 的 Top-15 权重排序：
+#### (1) Linear Baseline (`0.7710`) → Full Degree-2 Polynomial `2A` (`0.9338`)
+Keeping the exact same single-layer `nn.Linear` architecture and only expanding inputs from 11D to 77D degree-2 features lifts `Test Macro-F1` by **`+0.1628`**, closely approaching the 12,004-parameter 3-layer MLP. Inspecting the Top-15 weights at `2A`'s best validation checkpoint directly confirms our EDA hypotheses:
 
-![2A 模型 Top-15 特征权重图](./Polynomial/2A_top15_features.png)
+![2A Model Top-15 Feature Weights](./Polynomial/2A_top15_features.png)
 
-排名前列的特征与第 2 节的 EDA 假设高度吻合：
-- **第 1 名 `axial_shift_mm^2`**：将左图 `Class 2` 正负双向展宽折叠为单调幅度；
-- **第 2 名 `lube_pressure_kpa^2`**：刻画中图 `Class 3` 油压双翼异常；
-- **第 3、4、11 名 `lube_p × oil_debris`、`bearing_temp × lube_p`、`motor_current × lube_p`**：精准区分“欠压干摩擦（高温高磨粒）”与“过压搅油（高电流、低温降）”；
-- **第 5、6、14 名 `hf_kurtosis × oil_debris`、`oil_debris^2`、`hf_kurtosis^2`**：拟合右图 `Class 1` 的反“L”型两阶段磨损曲线；
-- **同时**，与 `ambient_humidity_pct` 相关的 **12 个特征**无一进入 Top-15。
+- **#1 `axial_shift_mm^2`**: Folds `Class 2`'s symmetric positive/negative spread into a monotonic magnitude;
+- **#2 `lube_pressure_kpa^2`**: Captures `Class 3`'s upper/lower oil-pressure wings;
+- **#3, #4, #11 `lube_p × oil_debris`, `bearing_temp × lube_p`, `motor_current × lube_p`**: Distinguish under-pressure dry friction (high temp, high debris) from over-pressure churning (high current, cooler bearing);
+- **#5, #6, #14 `hf_kurtosis × oil_debris`, `oil_debris^2`, `hf_kurtosis^2`**: Fit `Class 1`'s reverse-L two-stage wear trajectory;
+- **Meanwhile**, none of the **12 features involving `ambient_humidity_pct`** enter the Top-15.
 
-#### (2) 盲扩 `2A`（77 维 / 312 参） vs 物理机理精简 `2B`（20 维 / 84 参）
-`2B` 在仅保留 10 个有效传感器原始列并手工注入 10 个高信噪比物理衍生特征（含 `lube_p_dev_sq`、`axial_dev_sq`、`log1p(debris)` 等）后：
-- 特征维度压缩 **74.0%**（`77 → 20`），参数量仅为 `MLP` 的 **0.70%**（`84 vs 12,004`）；
-- `Test Loss` 反而从 `2A` 的 `0.1937` 降至 **`0.1907`**，验证集收敛曲线平滑无大幅震荡；
-- 凭借显式油压残差平方 `lube_p_dev_sq`，高风险少数类 **`Class 3` Recall 从 `2A` 的 `87.50%` 飙升至 `95.83%`**（仅漏报 1 条，追平 3 层 `MLP`）。
+#### (2) Blind Expansion `2A` (77D / 312 params) vs. Physics-Informed `2B` (20D / 84 params)
+By retaining the 10 active sensors and injecting 10 high-SNR domain terms (`lube_p_dev_sq`, `axial_dev_sq`, `log1p(debris)`, etc.), `2B`:
+- Cuts feature dimensionality by **74.0%** (`77 → 20`) with just **0.70%** of the MLP's parameter count (`84 vs. 12,004`);
+- Lowers `Test Loss` from `2A`'s `0.1937` down to **`0.1907`** with smooth validation convergence;
+- Boosts high-risk minority **`Class 3` Recall from `87.50%` to `95.83%`** (only 1 missed sample, tying the 3-layer MLP) via explicit `lube_p_dev_sq`.
 
-#### (3) 单棵决策树（3A / 3B） vs 随机森林（`0.9256`）：偏差-方差权衡
-- **3A 未剪枝决策树**一路生长至 **21 层、150 片叶子**，出现典型高方差过拟合：`Train Acc = 100.00%` 而 `Val Macro-F1` 仅 `0.8108`（`Train - Test Macro-F1` 落差高达 **`+0.1175`**）。
-- **3B 剪枝树**（`max_depth=14, min_samples_leaf=10`）成功将 `Val Macro-F1` 抬升至 `0.8516`、泛化落差压缩至 `+0.0340`；但 `min_samples_leaf=10` 对训练集本就只有 ~192 条且拆为两翼的 `Class 3` 限制偏严，导致 `Class 3` Test Recall 由 `83.33%` 滑落至 `70.83%`。
-- **随机森林（300 树）** 在验证集上选出 `max_depth=18, min_samples_leaf=1, max_features="sqrt"`——印证了集成学习的经典原则：**“单棵够深（保持低偏差）+ 行 Bootstrap 与列随机抽样投票平均（大幅消除方差）”**，从而将 `Test Macro-F1` 推高至 **`0.9256`**。
+#### (3) Single Decision Trees (`3A` / `3B`) vs. Random Forest (`0.9256`): Bias-Variance Trade-off
+- **Unpruned `3A`** grows to **depth 21 with 150 leaves**, exhibiting classic high-variance overfitting: `Train Acc = 100.00%` vs. `Val Macro-F1 = 0.8108` (`Train - Test Macro-F1` gap = **`+0.1175`**).
+- **Pruned `3B`** (`max_depth=14, min_samples_leaf=10`) lifts `Val Macro-F1` to `0.8516` and shrinks the gap to `+0.0340`, yet `min_samples_leaf=10` is overly restrictive for the ~192-sample split-wing `Class 3` in training, dropping `Class 3` Test Recall from `83.33%` to `70.83%`.
+- **Random Forest (300 trees)** selects `max_depth=18, min_samples_leaf=1, max_features="sqrt"` on validation—confirming the ensemble textbook rule: **deep trees (low bias) + bootstrap row & random column averaging (low variance)**—lifting `Test Macro-F1` to **`0.9256`**.
 
-#### (4) 决策边界几何对决：`RF` vs `MLP` vs `2B`
-- **在 `Class 1`（右图反“L”型双分支）上**：`Random Forest` 夺得全场最高 Recall **`95.45%`**（44 条仅漏 2 条），领先 `MLP` / `2A` / `2B`（均为 `90.91%`）。原因在于决策树天生是**轴平行阶梯切分**，只需两道正交阈值（`hf_kurtosis` 与 `oil_debris_ppm`）即可严丝合缝包裹直角 L 型区域。
-- **在 `Class 3`（中图 45° 斜带双翼）上**：`Random Forest` Recall 跌至 **`83.33%`**（漏报 4 条），显著落后于 `MLP` 与 `2B`（均为 **`95.83%`**，仅漏报 1 条）。因为树模型在原始坐标系下必须用密集的“锯齿楼梯”近似斜向边界，在少数类稀疏边缘极易漏切；而 `MLP` 和带 `lube_p_dev_sq` 的 `2B` 可直接拟合连续平滑的斜曲面。
+#### (4) Boundary Geometry Showdown: `RF` vs. `MLP` vs. `2B`
+- **On `Class 1` (reverse-L two-branch)**: `Random Forest` achieves the highest Recall (**`95.45%`**, missing only 2 of 44), ahead of `MLP` / `2A` / `2B` (`90.91%`). Axis-aligned splits wrap a right-angle L-region cleanly using two orthogonal cuts (`hf_kurtosis` and `oil_debris_ppm`).
+- **On `Class 3` (45° diagonal wings)**: `Random Forest` drops to **`83.33%`** (4 missed), lagging far behind `MLP` and `2B` (**`95.83%`**, 1 missed), because axis-aligned trees must approximate a sloped boundary with jagged staircases in sparse minority regions.
 
-#### (5) 随机森林 Bagging vs. XGBoost Boosting (`5A`) vs. 物理机理融合 (`5B`)
-- **机制差异落地验证**：与随机森林选用深树（`d=18`）并行平均降方差不同，`XGBoost` 在验证集网格搜索中双双选中了**极浅树（`d=3`）+ 小学习率（`lr=0.03~0.05`）+ 行列子采样（`0.8`）+ 早停（`patience=40`）**，通过串行拟合残差精准降低偏差。
-- **`5A`（11 维原始特征）直接反超 `RF` 与 `MLP`**：在不增加任何手工特征的情况下，`XGBoost 5A`（`654` 树）将 `Class 3` Recall 从 `RF` 的 `83.33%` 提升至 **`91.67%`**（且 `Precision = 100.00%`，零误报！），整体 `Test Acc = 94.00%`、`Test Macro-F1 = 0.9400`，小幅反超 3 层 `MLP`（`0.9381`）。
-- **验证集复用方法论提醒与实证检查**：`Trees/GBDT.py` 中 48 组超参同时使用同一份 200 条 `Val Set` 做 `early_stopping_rounds=40` 与 Top-1 排序；虽未泄漏 `Test Set`，但在小验证集上理论上可能产生轻微“验证集过拟合”。实跑数据显示，**5A（`Val F1=0.9067 < Test F1=0.9400`）与 5B（`Val F1=0.9215 < Test F1=0.9427`）均未出现 `Val` 虚高**；同时 `5B` 的树规模从 `654` 锐减至 **`228` 棵**，`Train - Test Macro-F1` 泛化落差由 **`+0.0538`** 收窄至 **`+0.0379`**，建模显著更紧凑稳健。
-- **`5B`（20 维 `2B` 物理残差 × `XGBoost`）验证几何融合假说**：按 Gain 重要性排序，**前两名正是 `2B` 构造的核心二次物理残差——`#1 axial_dev_sq (0.1534)` 与 `#2 lube_p_dev_sq (0.1448)`**。物理残差把原本 45° 的斜带与双向展宽边界“拉直”为单调轴平行切分，使 `XGBoost 5B` **同时拿下 `Class 1 = 95.45%` 与 `Class 3 = 95.83%`（双双追平全场单项冠军）**，`Val Macro-F1` 跃升至 **`0.9215`**，`Test Macro-F1` 刷新全场最高纪录至 **`0.9427`**（`Test Loss = 0.2027`）。
+#### (5) Bagging (`RF`) vs. Boosting (`XGBoost 5A`) vs. Physics-Residual Fusion (`XGBoost 5B`)
+- **Deep Bagging vs. Shallow Boosting**: Unlike `RF`'s deep parallel trees (`d=18`) targeting variance reduction, `XGBoost` consistently selects **shallow trees (`d=3`) + low learning rate (`lr=0.03~0.05`) + row/column subsampling (`0.8`) + early stopping (`patience=40`)** to sequentially fit residuals and drive down bias.
+- **`5A` (11D raw) surpasses both `RF` and `MLP`**: Without any handcrafted features, `XGBoost 5A` (`654` trees) raises `Class 3` Recall from `RF`'s `83.33%` to **`91.67%`** at **`100.00%` Precision** (zero false alarms), reaching `Test Acc = 94.00%` and `Test Macro-F1 = 0.9400`—slightly edging out the 3-layer MLP (`0.9381`).
+- **Shared-`Val` Methodology Check**: `Trees/GBDT.py` evaluates 48 hyperparameter configurations using the same 200-sample `Val Set` for both `early_stopping_rounds=40` and Top-1 selection. While zero `Test` leakage occurs, reusing a small validation set can theoretically induce slight validation optimism. Empirically, **neither `5A` (`Val F1=0.9067 < Test F1=0.9400`) nor `5B` (`Val F1=0.9215 < Test F1=0.9427`) overfits `Val`**; moreover, `5B` cuts tree count from `654` down to **`228`** and narrows the `Train - Test Macro-F1` gap from **`+0.0538`** to **`+0.0379`**.
+- **`5B` (20D `2B` residuals × `XGBoost`) validates the geometric fusion hypothesis**: Under Gain importance, **the top two features are the exact quadratic physics residuals engineered in `2B`—`#1 axial_dev_sq (0.1534)` and `#2 lube_p_dev_sq (0.1448)`**. These straighten the 45° diagonal and bidirectional boundaries into axis-aligned cuts, enabling `XGBoost 5B` to **tie the best single-class recall on both `Class 1` (`95.45%`) and `Class 3` (`95.83%`)** and set new highs on both `Val Macro-F1` (**`0.9215`**) and `Test Macro-F1` (**`0.9427`**, `Test Loss = 0.2027`).
 
-> *工程备忘：macOS 下同时导入 `torch` 与 `xgboost` 易触发两份 `libomp.dylib` 冲突段错误（`exit 139`），[Trees/GBDT.py](./Trees/GBDT.py) 第 7 行已提前设置 `OMP_NUM_THREADS=1` 配合 `n_jobs=1` 彻底规避。*
+> *Engineering note: On macOS, importing both `torch` and `xgboost` can load two incompatible `libomp.dylib` runtimes and trigger a segfault (`exit 139`). Line 7 of [Trees/GBDT.py](./Trees/GBDT.py) sets `OMP_NUM_THREADS=1` prior to imports (paired with `n_jobs=1`) to eliminate this cleanly.*
 
 ---
 
-## 5. 关键消融实验与终极误差诊断
+## 5. Key Ablation Studies & Cross-Model Error Diagnosis
 
-### 5.1 消融实验 A：MLP Z-score 标准化对照（`standardize=True` vs `False`）
+### 5.1 Ablation A: MLP Z-Score Standardization (`standardize=True` vs. `False`)
 
-由 [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) 在完全相同的网络结构、随机种子与超参（`AdamW, lr=1e-3, weight_decay=1e-2`）下实测：
+Measured by [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) with identical architecture, seed, and optimizer (`AdamW, lr=1e-3, weight_decay=1e-2`):
 
-| 实验设置 | Best Epoch | Best Val Loss | Test Loss | Test Acc | **Test Macro-F1** | W-F1 | R(C0) | R(C1) | R(C2) | R(C3) |
+| Setting | Best Epoch | Best Val Loss | Test Loss | Test Acc | **Test Macro-F1** | W-F1 | R(C0) | R(C1) | R(C2) | R(C3) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`MLP (std=True)`** | 18 | **`0.1597`** | **`0.1902`** | **93.50%** | **`0.9381`** | **0.9349** | 96.9% | 90.9% | 86.1% | 95.8% |
 | `MLP (std=False)` | 98 | `1.2485` | `1.2485` | 48.00% | **`0.1622`** | 0.3114 | 100.0% | **0.0%** | **0.0%** | **0.0%** |
 
-- **原因剖析**：不做 Train-only Z-score 标准化时，`spindle_rpm`（量级 $10^4$）与 `axial_shift_mm`（量级 $10^{-2}$）之间存在 **$10^6$ 倍尺差**。第一层线性变换的输入激活与反向传播梯度完全被 `spindle_rpm` 主导，小量纲但决定故障的关键传感器信号被淹没；同时 `ReLU` 产生严重饱和与梯度失衡，优化器最终只能**坍缩到先验占比最高的多数类 `Class 0`（200/200 全部预测为 0）**，失去一切诊断能力。
+- **Root Cause**: Without Train-only Z-score standardization, the **$10^6\times$ scale disparity** between `spindle_rpm` ($10^4$) and `axial_shift_mm` ($10^{-2}$) lets `spindle_rpm` completely dominate first-layer activations and gradients, drowning out small-magnitude fault cues. Combined with `ReLU` saturation, optimization collapses to predicting the majority prior **`Class 0` for 200/200 test samples**.
 
-### 5.2 消融实验 B：环境冗余特征 `ambient_humidity_pct` 审计与剔除
+### 5.2 Ablation B: Redundant Environmental Feature Audit (`ambient_humidity_pct`)
 
-通过 [Trees/RandomForest.py](./Trees/RandomForest.py) 同时执行训练集内置不纯度重要性（MDI）与验证集置换重要性（Permutation Importance, `scoring="f1_macro", n_repeats=30`）：
+[Trees/RandomForest.py](./Trees/RandomForest.py) evaluates both built-in impurity importance (MDI) and validation Permutation Importance (`scoring="f1_macro", n_repeats=30`):
 
-![随机森林特征重要性审计图](./Trees/RF_feature_importances.png)
+![Random Forest Feature Importance Audit](./Trees/RF_feature_importances.png)
 
-- **三重模型一致实锤冗余**：`ambient_humidity_pct` 在 `RF` MDI 中排名 **`#11/11`（`0.0177`）**，在更无偏的验证集 Permutation Importance 中稳居 **`#11/11`（`ΔVal Macro-F1 = +0.0043 ± 0.0045`）**；在 `2A` 多项式权重中 12 个湿度相关项无一进入 Top-15；在 **`XGBoost 5A`（11 维）的 Gain 重要性中同样排名垫底 `#11/11`（`0.0191`）**。
-- **剔除消融验证**：剔除湿度降至 10 维并重新在验证集微调后（`RF: d=14, leaf=2, mf=sqrt`），**验证集主指标 `Val Macro-F1` 由 `0.8954` 微升至 `0.8971`（`+0.0016`）**，测试集 `Macro-F1` 为 `0.9204`（差异仅来源于 1 条 `Class 2` 边界样本：`31 → 30`）。严格按 Val 决策原则，实际工程部署可安全剔除湿度字段，降低传感器采集与运维成本。
+- **Three-way Consensus**: `ambient_humidity_pct` ranks dead last **`#11/11` in `RF` MDI (`0.0177`)**, **`#11/11` in unbiased `Val` Permutation Importance (`ΔVal Macro-F1 = +0.0043 ± 0.0045`)**, has zero humidity-related terms in `2A`'s Top-15 weights, and again ranks dead last **`#11/11` in `XGBoost 5A` Gain importance (`0.0191`)**.
+- **Removal Verification**: Dropping humidity to 10D and retuning `RF` on validation (`d=14, leaf=2, mf=sqrt`) slightly **improves the primary selection metric `Val Macro-F1` from `0.8954` to `0.8971` (`+0.0016`)**, with `Test Macro-F1 = 0.9204` (differing by just 1 borderline `Class 2` sample: `31 → 30`). Following strict `Val`-based decisions, humidity can be safely dropped in production to cut instrumentation overhead.
 
-### 5.3 跨模型错误一致性与共同错题集物理归因
+### 5.3 Cross-Model Error Agreement & Shared Hard-Sample Attribution
 
-在 200 条测试样本上统计 **Top-4 非线性模型（`MLP`, `Poly 2A`, `Poly 2B`, `RF`）** 的判错一致性分布：
+Error agreement distribution across the **Top-4 nonlinear models (`MLP`, `Poly 2A`, `Poly 2B`, `RF`)** on the 200 test samples:
 
-| 判错模型数量 | 测试样本数 | 占比 | 诊断性质 |
+| Models Wrong | Test Samples | Share | Interpretation |
 | :---: | :---: | :---: | :--- |
-| **`0/4` 模型判错** | **174 条** | **87.0%** | 全家族一致稳定判对 |
-| `1/4` 模型判错 | 12 条 | 6.0% | 个别模型决策边界偏好差异 |
-| `2/4` 模型判错 | 5 条 | 2.5% | 中等难度边界样本 |
-| `3/4` 模型判错 | 3 条 | 1.5% | 高度重叠边缘样本 |
-| **`4/4` 全一致判错** | **6 条** | **3.0%** | **疑为物理不可分（Bayes 误差区）** |
+| **`0/4` wrong** | **174** | **87.0%** | Consistently correct across all model families |
+| `1/4` wrong | 12 | 6.0% | Individual inductive-bias boundary differences |
+| `2/4` wrong | 5 | 2.5% | Moderate-difficulty borderline cases |
+| `3/4` wrong | 3 | 1.5% | Heavily overlapping edge cases |
+| **`4/4` wrong** | **6** | **3.0%** | **Likely irreducible overlap (Bayes error region)** |
 
-拉出被 **`≥ 3/4` 个模型共同判错的 9 条样本**（由 [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) 输出）：
+The **9 samples misclassified by `≥ 3/4` models** (from [ablation_and_error_analysis.py](./ablation_and_error_analysis.py)):
 
-| CSV 行号 | 错误率 | True | `MLP/2A/2B/RF` | `RPM` | `Torque` | `Vib` | `Kurt` | `Temp` | `LubeP` | `Debris` | `Axial` | `LubeDev` | `AxDev` |
+| CSV Row | Wrong | True | `MLP/2A/2B/RF` | `RPM` | `Torque` | `Vib` | `Kurt` | `Temp` | `LubeP` | `Debris` | `Axial` | `LubeDev` | `AxDev` |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `000334` | **4/4** | 2 | `0/0/0/0` | 3889 | 31.87 | 0.936 | 3.284 | 44.78 | 170.9 | 57.67 | `+0.00025` | `-51.3` | `+0.00291` |
 | `000511` | **4/4** | 2 | `0/0/0/0` | 5279 | 50.59 | 0.706 | 5.434 | 46.58 | 186.5 | 44.79 | `+0.00026` | `-55.5` | `+0.00240` |
@@ -229,40 +230,40 @@ True 3       2    0    0   22  ← 精度100%       True 3       1    0    0   2
 | `001207` | 3/4 | 0 | `1/0/1/1` | 10365 | 81.94 | 2.460 | **6.749** | 58.09 | 298.9 | 68.70 | `+0.00235` | `-23.8` | `+0.00118` |
 | `001436` | 3/4 | 1 | `0/0/0/1` | 2046 | 73.28 | 0.824 | 6.288 | 35.32 | 217.0 | 37.67 | `+0.00179` | `-6.5` | `+0.00718` |
 
-> *补充交叉验证：`XGBoost 5A` 与 `XGBoost 5B` 在全部 6 条 `4/4` 样本上给出了与上述四大模型**完全相同**的误判（`0/0/1/0/0/1`），而在 3/4 错的边缘样本 `001436`（真实 `Class 1`）上双双判对（`1/1`），进一步印证了该 6 条样本确属单帧特征重叠的 Bayes 误差区。*
+> *Cross-check: Both `XGBoost 5A` and `XGBoost 5B` make the **exact same predictions** on all 6 `4/4` hard samples (`0/0/1/0/0/1`), while correctly classifying the 3/4 borderline sample `001436` (`Class 1`)—further confirming those 6 samples lie in the single-frame Bayes overlap zone.*
 
-**6 条“全家族一致判错”样本的物理归因清晰地指向了三大不可分边界**：
-1. **正常切削冲击瞬态 vs 早期微点蚀重叠（`CSV 0629`, `1675`, 以及 3/4 错的 `1207`）**：真实标签均为 `0 (Normal)`，但峭度偏高（`6.05 ~ 6.75`），磨粒偏低（`40.6 ~ 68.7 ppm`），完全落入早期 `Class 1` 轴承微点蚀的特征区，在单帧静态快照下几乎无法区分。
-2. **低转速下动不平衡信号微弱 + 测量噪声抵消轴向位移（`CSV 0334`, `0511`）**：真实标签为 `2 (Rotor_Imbalance)`，但转速仅 `3,889 ~ 5,279 rpm`（离心力 $\propto \text{RPM}^2$ 极弱），且实测 `axial_shift_mm` 仅 `+0.00025 mm`（接近零点），振动与电流均落入正常波动范围内。
-3. **轻载边界处微弱油压偏离与极早期磨损（`CSV 0705`, `1594`）**：`0705`（真实 `3`）处于极低扭矩（`10.38 N·m`）工况，油压仅轻微过压（`LubeDev = +58.5 kPa`），尚未引发显著温升与电流drag；`1594`（真实 `1`）磨粒浓度低至 `31.59 ppm`、峭度仅 `5.51`，处于早期磨损与正常波动的边缘交界。
+**Physical attribution of the 6 universally misclassified samples reveals three overlapping boundaries**:
+1. **Normal transient cutting impacts vs. early micro-pitting (`CSV 0629`, `1675`, and 3/4 case `1207`)**: True `0 (Normal)`, yet elevated kurtosis (`6.05 ~ 6.75`) with modest debris (`40.6 ~ 68.7 ppm`) places them squarely inside the early `Class 1` feature zone for any static single-frame snapshot.
+2. **Weak low-speed imbalance + noise cancelling axial displacement (`CSV 0334`, `0511`)**: True `2 (Rotor_Imbalance)`, but low RPM (`3,889 ~ 5,279`, centrifugal force $\propto \text{RPM}^2$) and measured `axial_shift_mm ≈ +0.00025 mm` push vibration and current back into normal operating ranges.
+3. **Mild pressure deviation at light load & nascent wear (`CSV 0705`, `1594`)**: `0705` (true `3`) runs at very low torque (`10.38 N·m`) with slight over-pressure (`LubeDev = +58.5 kPa`) before noticeable thermal/current drag appears; `1594` (true `1`) has low debris (`31.59 ppm`) and modest kurtosis (`5.51`) on the borderline between nascent wear and normal variance.
 
-> **关键结论**：上述 `3% ~ 5%` 的共享误判主要源于单帧物理传感器噪声与故障极早期的分布重叠，表明 **`Test Macro-F1 ≈ 0.94` 已非常接近该单帧静态数据集的 Bayes 性能上限**。继续堆叠更深的 MLP 或更复杂的树模型边际收益极小，真正突破瓶颈必须靠**新物理维度（如时序变化率）**。
+> **Takeaway**: This `3% ~ 5%` shared error stems from single-frame sensor noise and incipient-fault overlap, indicating **`Test Macro-F1 ≈ 0.94` is very close to the single-frame Bayes ceiling**. Stacking deeper MLPs or larger ensembles offers diminishing returns—breaking past this ceiling requires **new physical information (e.g., temporal trends / rates of change)**.
 
 ---
 
-## 6. 分场景工程选型结论与下一步演进路线
+## 6. Scenario-Based Model Selection & Future Roadmap
 
-### 6.1 多目标分场景选型决策矩阵
+### 6.1 Multi-Objective Deployment Decision Matrix
 
-| 部署场景 | 推荐模型 | 核心选型依据 | 必须配套的工程措施 |
+| Deployment Scenario | Recommended Model | Selection Rationale | Required Operational Safeguards |
 | :--- | :--- | :--- | :--- |
-| **综合首选：最高精度 & 双关键类防漏报** | **XGBoost 5B（20 维物理残差）** | 全场最高 `Test Macro-F1`（**`0.9427`**）、最高 `Val Macro-F1`（**`0.9215`**）、`Test Acc = 94.00%`；同时达成 **`Class 1 = 95.45%` & `Class 3 = 95.83%`** 双冠召回；树规模精简至 228 棵 | 设备换装/大修后需用健康主轴标定数据重拟合 `reg_lube` 与 `reg_axial` 基准线 |
-| **端到端神经方案 / 最佳概率校准** | **3 层 PyTorch MLP** | 免手工特征工程；全场最低 `Test Loss`（**`0.1902`**）与 `Val Loss`（**`0.1597`**）；`Test Macro-F1 = 0.9381`、高风险 `Class 3` Recall 达 **`95.83%`** | 严控线上 Z-score 标准化参数版本一致（参见 5.1 节坍缩警示）；持续监控输入特征分布漂移 |
-| **边缘轻量化 / 强可解释 / 工业审计场景** | **2B 物理残差逻辑回归** | 仅 **20 维特征、84 个参数**（不到 MLP 的 0.7%），可直接固化为几行 C 代码嵌入 PLC；每个权重具备明确物理含义；**`Class 3` Recall 同样高达 `95.83%`** | 与 `5B` 相同，需定期维护 `reg_lube` 与 `reg_axial` 健康工况基准线 |
-| **零特征工程 / 快速交付与脏数据鲁棒** | **XGBoost 5A（11 维）** / **10 维去湿度 RF** | 免标准化、免拟合残差基准线；`XGBoost 5A` 仅用原始 11 维即达 **`0.9400`**（`Class 3` Precision `100.00%`）；`10 维 RF` 在 `Class 1` 召回达 `95.45%` | 若采用 `RF` 建议配合规则阈值兜底 `Class 3` 漏报；可进一步在 `5A` 上剔除湿度特征降本 |
+| **Primary: Best accuracy & dual-class fault recall** | **XGBoost 5B (20D physics residuals)** | Highest `Test Macro-F1` (**`0.9427`**), highest `Val Macro-F1` (**`0.9215`**), `Test Acc = 94.00%`; ties #1 recall on both **`Class 1` (`95.45%`) & `Class 3` (`95.83%`)** using only 228 trees | Refit `reg_lube` and `reg_axial` healthy-spindle baselines after major mechanical overhauls or part swaps |
+| **End-to-end neural / best probability calibration** | **3-Layer PyTorch MLP** | Zero manual feature engineering; lowest `Test Loss` (**`0.1902`**) and `Val Loss` (**`0.1597`**); `Test Macro-F1 = 0.9381`, **`Class 3` Recall = `95.83%`** | Enforce strict versioning of online Z-score scaler stats (see Section 5.1 collapse warning); monitor input drift |
+| **Edge PLC / extreme compactness & interpretability** | **2B Physics-Residual LR** | Only **20 features & 84 parameters** (<0.7% of MLP), easily compiled to a few lines of C on a PLC; transparent physical weights; **`Class 3` Recall = `95.83%`** | Maintain `reg_lube` and `reg_axial` healthy-state baseline calibrations identically to `5B` |
+| **Zero-feature-engineering / rapid & noisy delivery** | **XGBoost 5A (11D)** / **10D RF (no humidity)** | No scaling or residual baselines required; `XGBoost 5A` reaches **`0.9400`** raw (`Class 3` Precision `100.00%`); `10D RF` hits `95.45%` Recall on `Class 1` | Pair `RF` with a rule-based threshold fallback for `Class 3`; humidity can also be dropped from `5A` to reduce sensor cost |
 
-### 6.2 下一步科研与工程迭代路线
+### 6.2 Next Steps & Research Roadmap
 
-1. ~~**物理残差特征 × 树集成融合**~~：**已在实验 5B（[Trees/GBDT.py](./Trees/GBDT.py)）中实测完成！** 成功将 `Test Macro-F1` 推高至 **`0.9427`**，`Val Macro-F1` 抬升至 **`0.9215`**，双双刷新全场纪录。
-2. **嵌套交叉验证（Nested CV / Stratified K-Fold）**：针对当前单份 200 条 `Val Set` 同时承担早停与超参选型的小样本限制，后续在 **Practice 2** 或更大规模实验台数据上切换为 5-Fold 分层交叉验证，进一步降低验证集选型方差。
-3. **高风险少数类代价敏感优化**：在生产报警系统中，为 `CrossEntropyLoss` 或 `sample_weight` 设置更高的 `Class 3` 权重（或针对预测概率 `P(Class 3)` 下调报警阈值），以可接受的小幅误报增加换取接近 `100%` 的润滑异常召回率。
-4. **从单帧快照走向时序趋势监测**：针对第 5.3 节暴露的单帧不可分边界（如正常瞬态冲击 vs 早期持续点蚀），若后续实验台开放连续时序采集，应引入滑动窗口统计量与变化斜率（如峭度持续超限占比、温升速率 $dT/dt$、磨粒累积斜率 $d(\text{debris})/dt$），从信息源头上突破 Bayes 误差上限。
+1. ~~**Physics-Residual Features × Tree Ensemble Fusion**~~: **Completed in Experiment `5B` ([Trees/GBDT.py](./Trees/GBDT.py))**, achieving new highs on both `Val Macro-F1` (**`0.9215`**) and `Test Macro-F1` (**`0.9427`**).
+2. **Nested Cross-Validation (Stratified K-Fold)**: Replace the single 200-sample `Val Set` (used for both early stopping and model selection) with 5-Fold Stratified CV in **Practice 2** or larger rig datasets to lower selection variance.
+3. **Cost-Sensitive Thresholding for High-Risk Faults**: Apply higher `Class 3` weights in `CrossEntropyLoss` / `sample_weight` (or lower the `P(Class 3)` alarm threshold) to trade modest false-positive inspections for near-`100%` lubrication-anomaly recall.
+4. **From Static Snapshots to Time-Series Monitoring**: Address the single-frame overlaps in Section 5.3 (transient impacts vs. sustained pitting) by introducing rolling-window statistics and temporal slopes ($dT/dt$, $d(\text{debris})/dt$, kurtosis exceedance duration) when sequential sampling is available.
 
 ---
 
-## 7. 快速复现指南（Quickstart）
+## 7. Quickstart & Reproduction
 
-### 7.1 环境安装
+### 7.1 Environment Setup
 
 ```bash
 python3 -m venv .venv
@@ -275,7 +276,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 7.2 复现全部实验
+### 7.2 Reproduce All Experiments
 
 ```bash
 python EDA/EDA.py
@@ -291,4 +292,4 @@ python ablation_and_error_analysis.py
 
 ---
 
-*本报告全部指标均在同一分层划分协议（`SEED=42`, `Train=1,600 / Val=200 / Test=200`）下实跑验证产出，可跨平台完整复现。*
+*All reported metrics are produced under the same stratified split protocol (`SEED=42`, `Train=1,600 / Val=200 / Test=200`) and are fully reproducible across platforms.*
