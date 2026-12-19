@@ -1,0 +1,6 @@
+numpy>=2.0
+pandas>=2.0
+matplotlib>=3.9
+scikit-learn>=1.5
+torch>=2.2
+xgboost>=2.0
