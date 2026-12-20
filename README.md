@@ -14,9 +14,9 @@
 
 This benchmark systematically evaluates **4-class early fault diagnosis** for high-speed precision CNC motorized spindles under varying speed and load conditions (Synthetic Physics-Informed Benchmark). On the exact same strictly stratified, zero-leakage test set (`N=200`), we compare **11 experimental configurations** spanning **linear baselines, polynomial / physics-informed feature engineering, single decision trees, Random Forest (Bagging), XGBoost (GBDT / Boosting), and a native PyTorch MLP**, including two key ablation studies and a physics-residual × GBDT fusion experiment.
 
-- **Key Quantitative Results**: The pure linear logistic regression baseline clearly underfits nonlinearly coupled boundaries (`Test Macro-F1 = 0.7710`; exact L-BFGS solution `0.7809`). With degree-2 polynomial expansion (`2A`, 77D), physics-informed residual feature engineering (`2B`, 20D), Random Forest (`RF`, 300 trees), a 3-layer PyTorch MLP, **XGBoost on raw 11D features (`5A`)**, and **XGBoost + 2B physics residuals (`5B`, 20D)**, `Test Macro-F1` jumps to **`0.9338`**, **`0.9258`**, **`0.9256`**, **`0.9381`**, **`0.9400`**, and **`0.9427`**, respectively (**`+17.17%`** over the linear baseline).
-- **Key Geometric Insight**: In raw coordinates, tree models (axis-aligned step splits) excel on the "reverse-L two-branch" bearing wear region (`Class 1`, `RF` hits **`95.45%`** Recall), while `MLP` and `2B` with squared pressure residual (smooth nonlinear / quadratic surfaces) dominate the "45° diagonal double-wing" lubrication anomaly (`Class 3`, **`95.83%`** Recall). Feeding `2B` physics residuals directly into XGBoost (`5B`) straightens the diagonal boundaries into axis-aligned splits, **simultaneously achieving `Class 1 = 95.45%` and `Class 3 = 95.83%` Recall** and ranking #1 on both `Val Macro-F1` (`0.9215`) and `Test Macro-F1` (`0.9427`).
-- **Deployment Recommendation**: Use **`XGBoost 5B (20D physics residuals)`** for highest overall accuracy and dual-class fault recall; **`3-Layer PyTorch MLP`** for feature-engineering-free end-to-end probability calibration (lowest `Test Loss = 0.1902`); **`2B Physics-Residual Logistic Regression`** for ultra-compact PLC edge deployment and interpretability (only **84 parameters**, 74% fewer features than `2A`); and **`XGBoost 5A (11D raw)`** or **`10D RF (humidity removed)`** for rapid zero-preprocessing delivery on raw/noisy readings.
+- **Key Quantitative Results**: The pure linear logistic regression baseline underfits nonlinearly coupled boundaries (`Test Macro-F1 = 0.7710`; exact L-BFGS solution `0.7809`). Nonlinear models raise `Test Macro-F1` by **+0.15 to +0.17**: degree-2 polynomial expansion (`2A`, 77D) reaches `0.9338`, physics-informed residuals (`2B`, 20D) reaches `0.9258`, Random Forest (`RF`, 300 trees) reaches `0.9256`, 3-layer PyTorch MLP reaches `0.9381`, raw 11D XGBoost (`5A`) reaches `0.9400`, and XGBoost + 2B physics residuals (`5B`, 20D) reaches **`0.9427`** (highest point estimate). Note that on a 200-sample test split (1 sample = `0.5%` accuracy; binomial SE at `94%` ≈ `±1.7%`), the top models (`0.9338 ~ 0.9427`) differ by only 1–2 samples and are **statistically comparable**.
+- **Key Geometric Insight**: In raw coordinates, axis-aligned tree splits perform strongly on the "reverse-L two-branch" bearing wear region (`Class 1`, `RF` achieves `42/44 = 95.45%` Recall), while smooth/quadratic models (`MLP` and `2B`) perform strongly on the "45° diagonal double-wing" lubrication anomaly (`Class 3`, `23/24 = 95.83%` Recall). Feeding `2B` physics residuals into XGBoost (`5B`) aligns the diagonal boundaries with axis-parallel splits, combining **`Class 1 = 95.45%` (`42/44`) and `Class 3 = 95.83%` (`23/24`)** while cutting tree count by ~65% compared to `5A` (`654 → 228` trees) and raising `Val Macro-F1` to `0.9215`.
+- **Deployment Trade-offs**: Because the top models have statistically comparable overall accuracy, selection depends on deployment constraints—**`XGBoost 5B (20D physics residuals)`** for balanced fault-class recall and compact boosted trees; **`3-Layer PyTorch MLP`** for feature-engineering-free end-to-end calibration (`Test Loss = 0.1902`); **`2B Physics-Residual LR`** for compact, interpretable PLC deployment (only **84 parameters**, 74% fewer features than `2A`); and **`XGBoost 5A (11D raw)`** or **`10D RF (humidity removed)`** for zero-preprocessing deployment on raw sensor readings.
 
 ---
 
@@ -74,7 +74,7 @@ Before building nonlinear models, [EDA.py](./EDA/EDA.py) plots three core physic
 To guarantee a **strictly fair apples-to-apples comparison**, every experiment script imports [utils.py](./utils.py):
 
 1. **Unified Stratified Split**: An isolated `torch.Generator().manual_seed(42)` performs stratified `8:1:1` splitting (`Train=1,600 / Val=200 / Test=200`), preventing global RNG drift and guaranteeing **all 11 configurations are evaluated on the exact same 200 test samples**.
-2. **Strict Train-only `fit` Discipline**:
+2. **Train-Only Fitting**:
    - Z-score mean and std (`Logistic_Regression.py`, `Neural_network.py`) are computed solely on `X_train`, then applied to `Val` / `Test`;
    - Degree-2 `PolynomialFeatures` and secondary `StandardScaler` (`Polynomial/2A.py`) are `fit` solely on `X_train`;
    - `2B` physical baseline regressors (`reg_lube`, `reg_axial`) in both `Polynomial/2B.py` and `Trees/GBDT.py` (Experiment `5B`) are fit strictly on `X_train_np`, with `Val` / `Test` receiving `predict` only;
@@ -86,7 +86,7 @@ To guarantee a **strictly fair apples-to-apples comparison**, every experiment s
 | File Path | Responsibility |
 | :--- | :--- |
 | [utils.py](./utils.py) | Seed control, stratified `8:1:1` split, Train-only standardization, full multi-class metrics & confusion matrix reporter |
-| [requirements.txt](./requirements.txt) | Slim cross-platform core dependencies (6 imported packages; bloat & macOS-only `appnope` removed) |
+| [requirements.txt](./requirements.txt) | Core cross-platform Python dependencies (6 packages) |
 | [EDA/EDA.py](./EDA/EDA.py) | Class balance audit, power-proxy construction, and 3-panel nonlinear geometry plot (`EDA/EDA.png`) |
 | [Logistic_Regression.py](./Logistic_Regression.py) | 11D linear baseline (PyTorch `SGD+Momentum` cross-checked against exact `sklearn L-BFGS` solution) |
 | [Polynomial/2A.py](./Polynomial/2A.py) | 77D full degree-2 polynomial LR + Top-15 / Bottom-10 weight analysis (`2A_top15_features.png`) |
@@ -99,7 +99,7 @@ To guarantee a **strictly fair apples-to-apples comparison**, every experiment s
 
 ---
 
-## 4. Full Benchmark Comparison & Causal Analysis
+## 4. Full Benchmark Comparison & Results Analysis
 
 ### 4.1 Master Test-Set Comparison Table (`N=200`)
 
@@ -117,7 +117,7 @@ To guarantee a **strictly fair apples-to-apples comparison**, every experiment s
 | Tree Ensemble (Boosting) | **XGBoost 5A (11D raw)** | 11 | 654 trees (`d=3, lr=0.03`) | VaF1 `0.9067` / `0.2373` | `0.2038` | **94.00%** | **0.9400** | 0.9399 | 96.88% | 93.18% | 88.89% | 91.67% |
 | Physics Residuals × Boosting | **XGBoost 5B (20D `2B` residuals)** | **20** | 228 trees (`d=3, lr=0.05`) | VaF1 **`0.9215`** / `0.2421` | `0.2027` | **94.00%** | **`0.9427`** | **0.9401** | 94.79% | **95.45%** | 88.89% | **95.83%** |
 
-> *Note: Both `Neural_network.py` (which prints the epoch-30 snapshot `Val Loss = 0.1642`) and `ablation_and_error_analysis.py` select the exact same best checkpoint at epoch 18 (`Val Loss = 0.1597`), yielding identical blind test results (`Test Loss = 0.1902`, `Acc = 93.50%`, `Macro-F1 = 0.9381`).*
+> *Notes: (1) Both `Neural_network.py` (which prints the epoch-30 snapshot `Val Loss = 0.1642`) and `ablation_and_error_analysis.py` select the exact same best checkpoint at epoch 18 (`Val Loss = 0.1597`), yielding identical blind test results (`Test Loss = 0.1902`, `Acc = 93.50%`, `Macro-F1 = 0.9381`). (2) Given `N=200` test samples (1 sample = `0.50%` accuracy; binomial SE at `94%` ≈ `±1.7%`), the top four models (`0.9338 ~ 0.9427`) differ by 1–2 test samples and should be interpreted as statistically comparable rather than strictly ranked by the third decimal place.*
 
 ### 4.2 Side-by-Side `4×4` Confusion Matrices for 6 Representative Models (Rows = True, Cols = Pred)
 
@@ -144,10 +144,10 @@ True 2       4    0   32    0                   True 2       4    0   32    0
 True 3       2    0    0   22  <- 100% Prec.    True 3       1    0    0   23  <- only 1 missed
 ```
 
-### 4.3 Causal Analysis
+### 4.3 Results Analysis
 
 #### (1) Linear Baseline (`0.7710`) → Full Degree-2 Polynomial `2A` (`0.9338`)
-Keeping the exact same single-layer `nn.Linear` architecture and only expanding inputs from 11D to 77D degree-2 features lifts `Test Macro-F1` by **`+0.1628`**, closely approaching the 12,004-parameter 3-layer MLP. Inspecting the Top-15 weights at `2A`'s best validation checkpoint directly confirms our EDA hypotheses:
+Keeping the exact same single-layer `nn.Linear` architecture and only expanding inputs from 11D to 77D degree-2 features lifts `Test Macro-F1` by **`+0.1628`**, putting a linear-in-parameters model on par with the 12,004-parameter 3-layer MLP. Inspecting the Top-15 weights at `2A`'s best validation checkpoint directly aligns with our EDA hypotheses:
 
 ![2A Model Top-15 Feature Weights](./Polynomial/2A_top15_features.png)
 
@@ -158,27 +158,27 @@ Keeping the exact same single-layer `nn.Linear` architecture and only expanding 
 - **Meanwhile**, none of the **12 features involving `ambient_humidity_pct`** enter the Top-15.
 
 #### (2) Blind Expansion `2A` (77D / 312 params) vs. Physics-Informed `2B` (20D / 84 params)
-By retaining the 10 active sensors and injecting 10 high-SNR domain terms (`lube_p_dev_sq`, `axial_dev_sq`, `log1p(debris)`, etc.), `2B`:
+By retaining the 10 active sensors and injecting 10 domain-informed terms (`lube_p_dev_sq`, `axial_dev_sq`, `log1p(debris)`, etc.), `2B`:
 - Cuts feature dimensionality by **74.0%** (`77 → 20`) with just **0.70%** of the MLP's parameter count (`84 vs. 12,004`);
-- Lowers `Test Loss` from `2A`'s `0.1937` down to **`0.1907`** with smooth validation convergence;
-- Boosts high-risk minority **`Class 3` Recall from `87.50%` to `95.83%`** (only 1 missed sample, tying the 3-layer MLP) via explicit `lube_p_dev_sq`.
+- Maintains comparable test calibration (`Test Loss = 0.1907` vs. `2A`'s `0.1937`) with smooth validation convergence;
+- Raises high-risk minority **`Class 3` Recall from `87.50%` (`21/24`) to `95.83%` (`23/24`)** via explicit `lube_p_dev_sq` (matching the 3-layer MLP).
 
 #### (3) Single Decision Trees (`3A` / `3B`) vs. Random Forest (`0.9256`): Bias-Variance Trade-off
 - **Unpruned `3A`** grows to **depth 21 with 150 leaves**, exhibiting classic high-variance overfitting: `Train Acc = 100.00%` vs. `Val Macro-F1 = 0.8108` (`Train - Test Macro-F1` gap = **`+0.1175`**).
 - **Pruned `3B`** (`max_depth=14, min_samples_leaf=10`) lifts `Val Macro-F1` to `0.8516` and shrinks the gap to `+0.0340`, yet `min_samples_leaf=10` is overly restrictive for the ~192-sample split-wing `Class 3` in training, dropping `Class 3` Test Recall from `83.33%` to `70.83%`.
-- **Random Forest (300 trees)** selects `max_depth=18, min_samples_leaf=1, max_features="sqrt"` on validation—confirming the ensemble textbook rule: **deep trees (low bias) + bootstrap row & random column averaging (low variance)**—lifting `Test Macro-F1` to **`0.9256`**.
+- **Random Forest (300 trees)** selects `max_depth=18, min_samples_leaf=1, max_features="sqrt"` on validation—confirming the ensemble principle of **deep trees (low bias) + bootstrap row & random column averaging (low variance)**—lifting `Test Macro-F1` to **`0.9256`**.
 
-#### (4) Boundary Geometry Showdown: `RF` vs. `MLP` vs. `2B`
-- **On `Class 1` (reverse-L two-branch)**: `Random Forest` achieves the highest Recall (**`95.45%`**, missing only 2 of 44), ahead of `MLP` / `2A` / `2B` (`90.91%`). Axis-aligned splits wrap a right-angle L-region cleanly using two orthogonal cuts (`hf_kurtosis` and `oil_debris_ppm`).
-- **On `Class 3` (45° diagonal wings)**: `Random Forest` drops to **`83.33%`** (4 missed), lagging far behind `MLP` and `2B` (**`95.83%`**, 1 missed), because axis-aligned trees must approximate a sloped boundary with jagged staircases in sparse minority regions.
+#### (4) Boundary Geometry Comparison: `RF` vs. `MLP` vs. `2B`
+- **On `Class 1` (reverse-L two-branch)**: `Random Forest` reaches `95.45%` Recall (`42/44`), slightly ahead of `MLP` / `2A` / `2B` (`40/44 = 90.91%`). Axis-aligned splits wrap a right-angle L-region naturally using two orthogonal cuts (`hf_kurtosis` and `oil_debris_ppm`).
+- **On `Class 3` (45° diagonal wings)**: `Random Forest` drops to `83.33%` (`20/24`), trailing `MLP` and `2B` (`23/24 = 95.83%`), because axis-aligned trees must approximate a sloped boundary with staircase splits in sparse minority regions.
 
 #### (5) Bagging (`RF`) vs. Boosting (`XGBoost 5A`) vs. Physics-Residual Fusion (`XGBoost 5B`)
-- **Deep Bagging vs. Shallow Boosting**: Unlike `RF`'s deep parallel trees (`d=18`) targeting variance reduction, `XGBoost` consistently selects **shallow trees (`d=3`) + low learning rate (`lr=0.03~0.05`) + row/column subsampling (`0.8`) + early stopping (`patience=40`)** to sequentially fit residuals and drive down bias.
-- **`5A` (11D raw) surpasses both `RF` and `MLP`**: Without any handcrafted features, `XGBoost 5A` (`654` trees) raises `Class 3` Recall from `RF`'s `83.33%` to **`91.67%`** at **`100.00%` Precision** (zero false alarms), reaching `Test Acc = 94.00%` and `Test Macro-F1 = 0.9400`—slightly edging out the 3-layer MLP (`0.9381`).
-- **Shared-`Val` Methodology Check**: `Trees/GBDT.py` evaluates 48 hyperparameter configurations using the same 200-sample `Val Set` for both `early_stopping_rounds=40` and Top-1 selection. While zero `Test` leakage occurs, reusing a small validation set can theoretically induce slight validation optimism. Empirically, **neither `5A` (`Val F1=0.9067 < Test F1=0.9400`) nor `5B` (`Val F1=0.9215 < Test F1=0.9427`) overfits `Val`**; moreover, `5B` cuts tree count from `654` down to **`228`** and narrows the `Train - Test Macro-F1` gap from **`+0.0538`** to **`+0.0379`**.
-- **`5B` (20D `2B` residuals × `XGBoost`) validates the geometric fusion hypothesis**: Under Gain importance, **the top two features are the exact quadratic physics residuals engineered in `2B`—`#1 axial_dev_sq (0.1534)` and `#2 lube_p_dev_sq (0.1448)`**. These straighten the 45° diagonal and bidirectional boundaries into axis-aligned cuts, enabling `XGBoost 5B` to **tie the best single-class recall on both `Class 1` (`95.45%`) and `Class 3` (`95.83%`)** and set new highs on both `Val Macro-F1` (**`0.9215`**) and `Test Macro-F1` (**`0.9427`**, `Test Loss = 0.2027`).
+- **Deep Bagging vs. Shallow Boosting**: Unlike `RF`'s deep parallel trees (`d=18`) targeting variance reduction, `XGBoost` consistently selects **shallow trees (`d=3`) + low learning rate (`lr=0.03~0.05`) + row/column subsampling (`0.8`) + early stopping (`patience=40`)** to sequentially fit residuals and reduce bias.
+- **`5A` (11D raw)**: Without handcrafted features, `XGBoost 5A` (`654` trees) improves `Class 3` Recall over `RF` (`20/24 → 22/24`, `91.67%` at `100.00%` Precision), reaching `Test Acc = 94.00%` and `Test Macro-F1 = 0.9400`—statistically on par with the 3-layer MLP (`0.9381`, a 1-sample difference on `N=200`).
+- **Shared-`Val` Methodology Check**: `Trees/GBDT.py` evaluates 48 hyperparameter configurations using the same 200-sample `Val Set` for both `early_stopping_rounds=40` and Top-1 selection. While zero `Test` leakage occurs, reusing a small validation set can theoretically induce validation optimism. Empirically, **neither `5A` (`Val F1=0.9067 < Test F1=0.9400`) nor `5B` (`Val F1=0.9215 < Test F1=0.9427`) overfits `Val`**.
+- **`5B` (20D `2B` residuals × `XGBoost`)**: Under Gain importance, the top two features are the quadratic physics residuals from `2B`—**`#1 axial_dev_sq (0.1534)` and `#2 lube_p_dev_sq (0.1448)`**. While `5B`'s test-set point-estimate edge over `5A` (`0.9427` vs. `0.9400`, `Δ = +0.0027`) and `MLP` (`0.9381`) lies within small-sample noise on `N=200`, the structural benefits are clear: `5B` raises `Val Macro-F1` (`0.9067 → 0.9215`), cuts ensemble size by **65%** (`654 → 228` trees), narrows the `Train - Test Macro-F1` gap (`+0.0538 → +0.0379`), and matches both `RF` on `Class 1` (`42/44`, `95.45%`) and `MLP`/`2B` on `Class 3` (`23/24`, `95.83%`).
 
-> *Engineering note: On macOS, importing both `torch` and `xgboost` can load two incompatible `libomp.dylib` runtimes and trigger a segfault (`exit 139`). Line 7 of [Trees/GBDT.py](./Trees/GBDT.py) sets `OMP_NUM_THREADS=1` prior to imports (paired with `n_jobs=1`) to eliminate this cleanly.*
+> *Engineering note: On macOS, importing both `torch` and `xgboost` can load two incompatible `libomp.dylib` runtimes and trigger a segfault (`exit 139`). Line 7 of [Trees/GBDT.py](./Trees/GBDT.py) sets `OMP_NUM_THREADS=1` prior to imports (paired with `n_jobs=1`) to avoid this issue.*
 
 ---
 
@@ -201,8 +201,8 @@ Measured by [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) w
 
 ![Random Forest Feature Importance Audit](./Trees/RF_feature_importances.png)
 
-- **Three-way Consensus**: `ambient_humidity_pct` ranks dead last **`#11/11` in `RF` MDI (`0.0177`)**, **`#11/11` in unbiased `Val` Permutation Importance (`ΔVal Macro-F1 = +0.0043 ± 0.0045`)**, has zero humidity-related terms in `2A`'s Top-15 weights, and again ranks dead last **`#11/11` in `XGBoost 5A` Gain importance (`0.0191`)**.
-- **Removal Verification**: Dropping humidity to 10D and retuning `RF` on validation (`d=14, leaf=2, mf=sqrt`) slightly **improves the primary selection metric `Val Macro-F1` from `0.8954` to `0.8971` (`+0.0016`)**, with `Test Macro-F1 = 0.9204` (differing by just 1 borderline `Class 2` sample: `31 → 30`). Following strict `Val`-based decisions, humidity can be safely dropped in production to cut instrumentation overhead.
+- **Consistent Evidence Across Models**: `ambient_humidity_pct` ranks lowest **`#11/11` in `RF` MDI (`0.0177`)**, **`#11/11` in `Val` Permutation Importance (`ΔVal Macro-F1 = +0.0043 ± 0.0045`, error bar spanning zero)**, has zero humidity-related terms in `2A`'s Top-15 weights, and again ranks **`#11/11` in `XGBoost 5A` Gain importance (`0.0191`)**.
+- **Removal Verification**: Dropping humidity to 10D and retuning `RF` on validation (`d=14, leaf=2, mf=sqrt`) leaves performance effectively unchanged within sampling noise: `Val Macro-F1` shifts from `0.8954` to `0.8971` (`+0.0016`) and `Test Macro-F1` shifts from `0.9256` to `0.9204` (1 borderline `Class 2` sample: `31 → 30`). This confirms `ambient_humidity_pct` carries no useful predictive signal and can be safely dropped to reduce instrumentation overhead.
 
 ### 5.3 Cross-Model Error Agreement & Shared Hard-Sample Attribution
 
@@ -247,17 +247,16 @@ The **9 samples misclassified by `≥ 3/4` models** (from [ablation_and_error_an
 
 | Deployment Scenario | Recommended Model | Selection Rationale | Required Operational Safeguards |
 | :--- | :--- | :--- | :--- |
-| **Primary: Best accuracy & dual-class fault recall** | **XGBoost 5B (20D physics residuals)** | Highest `Test Macro-F1` (**`0.9427`**), highest `Val Macro-F1` (**`0.9215`**), `Test Acc = 94.00%`; ties #1 recall on both **`Class 1` (`95.45%`) & `Class 3` (`95.83%`)** using only 228 trees | Refit `reg_lube` and `reg_axial` healthy-spindle baselines after major mechanical overhauls or part swaps |
-| **End-to-end neural / best probability calibration** | **3-Layer PyTorch MLP** | Zero manual feature engineering; lowest `Test Loss` (**`0.1902`**) and `Val Loss` (**`0.1597`**); `Test Macro-F1 = 0.9381`, **`Class 3` Recall = `95.83%`** | Enforce strict versioning of online Z-score scaler stats (see Section 5.1 collapse warning); monitor input drift |
-| **Edge PLC / extreme compactness & interpretability** | **2B Physics-Residual LR** | Only **20 features & 84 parameters** (<0.7% of MLP), easily compiled to a few lines of C on a PLC; transparent physical weights; **`Class 3` Recall = `95.83%`** | Maintain `reg_lube` and `reg_axial` healthy-state baseline calibrations identically to `5B` |
-| **Zero-feature-engineering / rapid & noisy delivery** | **XGBoost 5A (11D)** / **10D RF (no humidity)** | No scaling or residual baselines required; `XGBoost 5A` reaches **`0.9400`** raw (`Class 3` Precision `100.00%`); `10D RF` hits `95.45%` Recall on `Class 1` | Pair `RF` with a rule-based threshold fallback for `Class 3`; humidity can also be dropped from `5A` to reduce sensor cost |
+| **Balanced performance & dual fault-class recall** | **XGBoost 5B (20D physics residuals)** | Highest point estimate (`Test Macro-F1 = 0.9427`, `Val Macro-F1 = 0.9215`, `Test Acc = 94.00%`); strong recall on both `Class 1` (`95.45%`) & `Class 3` (`95.83%`) using 228 shallow trees | Refit `reg_lube` and `reg_axial` healthy-spindle baselines after major mechanical overhauls or part swaps |
+| **End-to-end neural / probability calibration** | **3-Layer PyTorch MLP** | No manual feature engineering; lowest `Test Loss` (`0.1902`) and `Val Loss` (`0.1597`); comparable `Test Macro-F1` (`0.9381`) with `Class 3` Recall `95.83%` | Enforce strict versioning of online Z-score scaler stats (see Section 5.1 collapse warning); monitor input drift |
+| **Edge PLC / extreme compactness & interpretability** | **2B Physics-Residual LR** | Only **20 features & 84 parameters** (<0.7% of MLP), easily compiled to a few lines of C on a PLC; transparent physical weights; `Class 3` Recall `95.83%` | Maintain `reg_lube` and `reg_axial` healthy-state baseline calibrations identically to `5B` |
+| **Zero-feature-engineering / rapid & noisy delivery** | **XGBoost 5A (11D)** / **10D RF (no humidity)** | No scaling or residual baselines required; `XGBoost 5A` reaches `0.9400` raw (`Class 3` Precision `100.00%`); `10D RF` achieves `95.45%` Recall on `Class 1` | Pair `RF` with a rule-based threshold fallback for `Class 3`; humidity can also be dropped from `5A` to reduce sensor cost |
 
 ### 6.2 Next Steps & Research Roadmap
 
-1. ~~**Physics-Residual Features × Tree Ensemble Fusion**~~: **Completed in Experiment `5B` ([Trees/GBDT.py](./Trees/GBDT.py))**, achieving new highs on both `Val Macro-F1` (**`0.9215`**) and `Test Macro-F1` (**`0.9427`**).
-2. **Nested Cross-Validation (Stratified K-Fold)**: Replace the single 200-sample `Val Set` (used for both early stopping and model selection) with 5-Fold Stratified CV in **Practice 2** or larger rig datasets to lower selection variance.
-3. **Cost-Sensitive Thresholding for High-Risk Faults**: Apply higher `Class 3` weights in `CrossEntropyLoss` / `sample_weight` (or lower the `P(Class 3)` alarm threshold) to trade modest false-positive inspections for near-`100%` lubrication-anomaly recall.
-4. **From Static Snapshots to Time-Series Monitoring**: Address the single-frame overlaps in Section 5.3 (transient impacts vs. sustained pitting) by introducing rolling-window statistics and temporal slopes ($dT/dt$, $d(\text{debris})/dt$, kurtosis exceedance duration) when sequential sampling is available.
+1. **Nested Cross-Validation (Stratified K-Fold)**: Replace the single 200-sample `Val Set` (used for both early stopping and model selection) with 5-Fold Stratified CV in subsequent iterations or larger datasets to reduce selection variance and compute confidence intervals across model families.
+2. **Cost-Sensitive Thresholding for High-Risk Faults**: Apply higher `Class 3` weights in `CrossEntropyLoss` / `sample_weight` (or lower the `P(Class 3)` alarm threshold) to trade modest false-positive inspections for near-`100%` lubrication-anomaly recall.
+3. **From Static Snapshots to Time-Series Monitoring**: Address the single-frame overlaps in Section 5.3 (transient impacts vs. sustained pitting) by introducing rolling-window statistics and temporal slopes ($dT/dt$, $d(\text{debris})/dt$, kurtosis exceedance duration) when sequential sampling is available.
 
 ---
 

@@ -38,7 +38,6 @@ X_test_poly = scaler.transform(X_test_poly)
 X_train_poly = torch.tensor(X_train_poly, dtype=torch.float32)
 X_val_poly = torch.tensor(X_val_poly, dtype=torch.float32)
 X_test_poly = torch.tensor(X_test_poly, dtype=torch.float32)
-#sklearn 返回的是 NumPy 数组，没转回 PyTorch Tensor
 
 num_features = X_train_poly.shape[1] 
 
@@ -120,14 +119,12 @@ print(
 
 import numpy as np
 
-# 0. 确保加载的是 Val loss 最低的那个最佳模型（严禁看 Test 选特征）
-# 如果你的 checkpoint 存的是字典（如 {"model_state_dict": ...}），改成 ckpt["model_state_dict"]
 model.load_state_dict(best_state)
 model.eval()
 
 # 1. 拿到 77 维多项式特征名 & 形状为 [4, 77] 的权重矩阵
 feature_names_77 = poly.get_feature_names_out(data["feature_names"])
-W = model.weight.detach().cpu().numpy()  # 如果模型包了一层，可能是 model.linear.weight
+W = model.weight.detach().cpu().numpy()
 assert W.shape[1] == len(feature_names_77), f"维度不匹配: W={W.shape}, names={len(feature_names_77)}"
 
 # 2. 计算每个特征的重要性指标（跨 4 个类别聚合）
@@ -136,7 +133,7 @@ score_max = abs_W.max(axis=0)      # shape: (77,) 某特征在 4 类中的最大
 score_mean = abs_W.mean(axis=0)    # shape: (77,) 某特征在 4 类中的平均绝对权重
 dom_class = abs_W.argmax(axis=0)   # shape: (77,) 绝对权重最大的那个类别编号 (0~3)
 
-# 3. 按 score_max 从大到小排序（想按平均权重排，把 score_max 换成 score_mean 即可）
+# 3. 按 score_max 从大到小排序
 order = np.argsort(score_max)[::-1]
 
 print("\n=== Top-15 最重要特征 (按 max |W| 排序) ===")
@@ -155,7 +152,7 @@ for rank, idx in enumerate(order[-10:], start=len(order) - 9):
 
 import matplotlib.pyplot as plt
 
-top_idx = order[:15][::-1]  # 反转一下，让第 1 名画在最上面
+top_idx = order[:15][::-1]  # 反转一下
 plt.figure(figsize=(9, 6))
 plt.barh(feature_names_77[top_idx], score_max[top_idx])
 plt.xlabel("max |W| across 4 classes")

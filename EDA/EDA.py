@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-df = pd.read_csv("spindle_fault_diagnosis_clean.csv")  # 替换为你的文件名
+df = pd.read_csv("spindle_fault_diagnosis_clean.csv")
 
 # 1. 检查类别分布（是否存在样本不平衡）
 print("各类别样本数与占比:")

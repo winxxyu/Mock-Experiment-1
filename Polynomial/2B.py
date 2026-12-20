@@ -40,7 +40,7 @@ num_classes = data["num_classes"]
 # ==============================================================================
 # 2. 构造 2B 精简物理特征（支持 "basic" 入门版 / "residual" 高阶残差版）
 # ==============================================================================
-FEATURE_MODE = "residual"  # 可切换为 "residual" 对比高阶残差版
+FEATURE_MODE = "residual"  # 可选 "basic" 或 "residual"
 
 
 def fit_residual_baselines(X_train: np.ndarray, feature_names: list[str]) -> dict:
@@ -167,8 +167,6 @@ print("特征列表:", feature_names_2b)
 
 # ==============================================================================
 # 4. 构建模型、训练循环与评估
-#    可用变量: X_train_2b, y_train, X_val_2b, y_val, X_test_2b, y_test,
-#              train_loader, num_features, num_classes, feature_names_2b
 # ==============================================================================
 
 model = nn.Linear(in_features=num_features, out_features=num_classes)
