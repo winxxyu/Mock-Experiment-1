@@ -1,15 +1,22 @@
+import copy
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT_DIR = str(Path(__file__).resolve().parent.parent)
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
 
-import copy
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
+from torch.utils.data import DataLoader, TensorDataset
 
-from utils import(
+from utils import (
     SEED,
     compute_classification_metrics,
     evaluate_and_report,
@@ -117,8 +124,6 @@ print(
 )
 
 
-import numpy as np
-
 model.load_state_dict(best_state)
 model.eval()
 
@@ -150,13 +155,13 @@ for rank, idx in enumerate(order[-10:], start=len(order) - 9):
     c = dom_class[idx]
     print(f"{rank:<5} {feature_names_77[idx]:<38} {score_max[idx]:>8.4f} {score_mean[idx]:>8.4f}   class {c} ({W[c, idx]:+.4f})")
 
-import matplotlib.pyplot as plt
-
 top_idx = order[:15][::-1]  # 反转一下
-plt.figure(figsize=(9, 6))
-plt.barh(feature_names_77[top_idx], score_max[top_idx])
-plt.xlabel("max |W| across 4 classes")
-plt.title("2A Model: Top-15 Feature Importance (Validation Best Checkpoint)")
+fig, ax = plt.subplots(figsize=(9, 6))
+ax.barh(feature_names_77[top_idx], score_max[top_idx])
+ax.set_xlabel("max |W| across 4 classes")
+ax.set_title("2A Model: Top-15 Feature Importance (Validation Best Checkpoint)")
 plt.tight_layout()
-plt.savefig("2A_top15_features.png", dpi=150)
-plt.show()
+plot_path = Path(__file__).resolve().parent / "2A_top15_features.png"
+fig.savefig(plot_path, dpi=150)
+plt.close(fig)
+print(f"\n[图表已保存] {plot_path}")

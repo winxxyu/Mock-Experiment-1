@@ -1,13 +1,22 @@
 import copy
+import os
+
+# 必须在导入 torch / sklearn / xgboost 之前设置，
+# 避免 macOS 下 torch 与 xgboost 各自加载不同 libomp.dylib 触发段错误 (exit 139)。
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import numpy as np
 import torch
 import torch.nn as nn
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
+from Trees.GBDT import (
+    build_2b_residual_features,
+    fit_residual_baselines,
+    tune_xgboost,
+)
+from Trees.RandomForest import tune_random_forest
 from utils import (
     SEED,
     compute_classification_metrics,
@@ -148,48 +157,6 @@ def run_poly_2a() -> np.ndarray:
         return model(X_test_poly).argmax(dim=1).numpy()
 
 
-def fit_residual_baselines(X_train: np.ndarray, feature_names: list[str]) -> dict:
-    """仅在训练集上拟合正常物理基准线（与 Polynomial/2B.py 保持一致）。"""
-    col = {name: X_train[:, i] for i, name in enumerate(feature_names)}
-    power_proxy = col["spindle_rpm"] * col["load_torque_nm"]
-
-    X_lube = np.column_stack([col["spindle_rpm"], col["load_torque_nm"], power_proxy])
-    reg_lube = LinearRegression().fit(X_lube, col["lube_pressure_kpa"])
-
-    X_axial = col["bearing_temp_c"][:, None]
-    reg_axial = LinearRegression().fit(X_axial, col["axial_shift_mm"])
-    return {"reg_lube": reg_lube, "reg_axial": reg_axial}
-
-
-def build_2b_residual_features(
-    X_raw: np.ndarray, feature_names: list[str], baselines: dict
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """构造 2B residual 20 维特征，同时返回 lube_p_dev 与 axial_dev 供误差归因。"""
-    col = {name: X_raw[:, i] for i, name in enumerate(feature_names)}
-    base_names = [n for n in feature_names if n != "ambient_humidity_pct"]
-    cols = [col[n] for n in base_names]
-
-    power_proxy = col["spindle_rpm"] * col["load_torque_nm"]
-    X_lube = np.column_stack([col["spindle_rpm"], col["load_torque_nm"], power_proxy])
-    lube_p_dev = col["lube_pressure_kpa"] - baselines["reg_lube"].predict(X_lube)
-    axial_dev = col["axial_shift_mm"] - baselines["reg_axial"].predict(col["bearing_temp_c"][:, None])
-
-    extra = [
-        axial_dev,
-        axial_dev**2,
-        col["spindle_rpm"] ** 2,
-        col["spindle_rpm"] * col["vibration_rms_g"],
-        power_proxy,
-        lube_p_dev,
-        lube_p_dev**2,
-        col["hf_kurtosis"] ** 2,
-        np.log1p(np.clip(col["oil_debris_ppm"], 0.0, None)),
-        col["hf_kurtosis"] * col["oil_debris_ppm"],
-    ]
-    feats = np.column_stack(cols + extra).astype(np.float32)
-    return feats, lube_p_dev, axial_dev
-
-
 def run_poly_2b() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """复现 Polynomial/2B.py（20 维物理残差精简特征 + 逻辑回归）。"""
     set_seed(SEED)
@@ -200,11 +167,17 @@ def run_poly_2b() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     y_train, y_val = data["y_train"], data["y_val"]
 
     baselines = fit_residual_baselines(data["X_train_np"], raw_feature_names)
-    X_train_feat, _, _ = build_2b_residual_features(data["X_train_np"], raw_feature_names, baselines)
-    X_val_feat, _, _ = build_2b_residual_features(data["X_val_np"], raw_feature_names, baselines)
-    X_test_feat, test_lube_dev, test_axial_dev = build_2b_residual_features(
+    X_train_feat, feat_names_2b = build_2b_residual_features(
+        data["X_train_np"], raw_feature_names, baselines
+    )
+    X_val_feat, _ = build_2b_residual_features(
+        data["X_val_np"], raw_feature_names, baselines
+    )
+    X_test_feat, _ = build_2b_residual_features(
         data["X_test_np"], raw_feature_names, baselines
     )
+    test_lube_dev = X_test_feat[:, feat_names_2b.index("lube_p_dev")]
+    test_axial_dev = X_test_feat[:, feat_names_2b.index("axial_dev")]
 
     scaler = StandardScaler()
     X_train_2b = torch.tensor(scaler.fit_transform(X_train_feat), dtype=torch.float32)
@@ -242,19 +215,59 @@ def run_poly_2b() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return preds, test_lube_dev, test_axial_dev
 
 
-def run_best_rf() -> np.ndarray:
-    """复现 Trees/RandomForest.py 选出的 11 维最优随机森林。"""
+def run_best_rf() -> tuple[np.ndarray, dict]:
+    """复用 Trees/RandomForest.py 的验证集网格搜索选出最优 11 维随机森林。"""
+    set_seed(SEED)
     data = load_dataset_splits(standardize=False, seed=SEED)
-    rf = RandomForestClassifier(
+    ranked = tune_random_forest(
+        data["X_train_np"],
+        data["y_train_np"],
+        data["X_val_np"],
+        data["y_val_np"],
         n_estimators=300,
-        max_depth=18,
-        min_samples_leaf=1,
-        max_features="sqrt",
-        random_state=SEED,
-        n_jobs=-1,
+        num_classes=data["num_classes"],
     )
-    rf.fit(data["X_train_np"], data["y_train_np"])
-    return rf.predict(data["X_test_np"])
+    best = ranked[0]
+    preds = best["model"].predict(data["X_test_np"])
+    return preds, best
+
+
+def run_best_xgb_5a() -> tuple[np.ndarray, dict]:
+    """复用 Trees/GBDT.py 的验证集网格搜索选出最优 11 维原始特征 XGBoost (5A)。"""
+    set_seed(SEED)
+    data = load_dataset_splits(standardize=False, seed=SEED)
+    ranked = tune_xgboost(
+        data["X_train_np"],
+        data["y_train_np"],
+        data["X_val_np"],
+        data["y_val_np"],
+        num_classes=data["num_classes"],
+    )
+    best = ranked[0]
+    preds = best["model"].predict(data["X_test_np"])
+    return preds, best
+
+
+def run_best_xgb_5b() -> tuple[np.ndarray, dict]:
+    """复用 Trees/GBDT.py 的验证集网格搜索选出最优 20 维物理残差 XGBoost (5B)。"""
+    set_seed(SEED)
+    data = load_dataset_splits(standardize=False, seed=SEED)
+    raw_names = data["feature_names"]
+    baselines = fit_residual_baselines(data["X_train_np"], raw_names)
+    X_train_2b, _ = build_2b_residual_features(data["X_train_np"], raw_names, baselines)
+    X_val_2b, _ = build_2b_residual_features(data["X_val_np"], raw_names, baselines)
+    X_test_2b, _ = build_2b_residual_features(data["X_test_np"], raw_names, baselines)
+
+    ranked = tune_xgboost(
+        X_train_2b,
+        data["y_train_np"],
+        X_val_2b,
+        data["y_val_np"],
+        num_classes=data["num_classes"],
+    )
+    best = ranked[0]
+    preds = best["model"].predict(X_test_2b)
+    return preds, best
 
 
 def main() -> None:
@@ -296,10 +309,11 @@ def main() -> None:
     )
 
     # ==========================================================================
-    # Part 2: 跨模型错误一致性与难样本诊断 (MLP, Poly 2A, Poly 2B, RF)
+    # Part 2: 跨模型错误一致性与难样本诊断 (6 大非线性模型)
+    #         MLP, Poly 2A, Poly 2B, RF (11D), XGBoost 5A (11D), XGBoost 5B (20D)
     # ==========================================================================
     print("\n" + "=" * 96)
-    print("[Part 2] 跨模型错误一致性与共同错题集诊断 (Top-4 非线性模型)")
+    print("[Part 2] 跨模型错误一致性与共同错题集诊断 (6 大非线性模型)")
     print("=" * 96)
 
     raw_data = load_dataset_splits(standardize=False, seed=SEED)
@@ -307,24 +321,60 @@ def main() -> None:
     y_test = raw_data["y_test_np"]
     test_idx = raw_data["test_idx"]
     feature_names = raw_data["feature_names"]
+    num_classes = raw_data["num_classes"]
     col_idx = {name: i for i, name in enumerate(feature_names)}
 
     pred_mlp = res_std["preds"]
     pred_2a = run_poly_2a()
     pred_2b, test_lube_dev, test_axial_dev = run_poly_2b()
-    pred_rf = run_best_rf()
+    pred_rf, rf_best = run_best_rf()
+    pred_5a, xgb_5a_best = run_best_xgb_5a()
+    pred_5b, xgb_5b_best = run_best_xgb_5b()
 
-    wrong_counts = (
+    print("\n[2.0 参与错误一致性分析的 6 组非线性模型复现核对 (Val 选型 -> Test 盲测)]")
+    model_rows = [
+        ("MLP (std=True)", "ep=18, 11D", pred_mlp),
+        ("Poly 2A", "77D deg-2", pred_2a),
+        ("Poly 2B", "20D residual", pred_2b),
+        (
+            "RF (11D)",
+            f"d={rf_best['max_depth']}, leaf={rf_best['min_samples_leaf']}, mf={rf_best['max_features']}",
+            pred_rf,
+        ),
+        (
+            "XGBoost 5A (11D)",
+            f"d={xgb_5a_best['max_depth']}, lr={xgb_5a_best['learning_rate']}, "
+            f"mcw={xgb_5a_best['min_child_weight']}, l2={xgb_5a_best['reg_lambda']}, "
+            f"trees={xgb_5a_best['best_iteration'] + 1}",
+            pred_5a,
+        ),
+        (
+            "XGBoost 5B (20D)",
+            f"d={xgb_5b_best['max_depth']}, lr={xgb_5b_best['learning_rate']}, "
+            f"mcw={xgb_5b_best['min_child_weight']}, l2={xgb_5b_best['reg_lambda']}, "
+            f"trees={xgb_5b_best['best_iteration'] + 1}",
+            pred_5b,
+        ),
+    ]
+    print(f"{'模型':<18} {'Val 选型配置':<38} {'TestAcc':>8} {'MacroF1':>9}")
+    print("-" * 77)
+    for name, cfg_str, preds in model_rows:
+        m = compute_classification_metrics(y_test, preds, num_classes=num_classes)
+        print(f"{name:<18} {cfg_str:<38} {m['accuracy']*100:>7.2f}% {m['macro_f1']:>9.4f}")
+
+    wrong_counts_6 = (
         (pred_mlp != y_test).astype(int)
         + (pred_2a != y_test).astype(int)
         + (pred_2b != y_test).astype(int)
         + (pred_rf != y_test).astype(int)
+        + (pred_5a != y_test).astype(int)
+        + (pred_5b != y_test).astype(int)
     )
 
-    print("\n[2.1 200 条测试样本的错误一致性分布]")
-    for k in range(5):
-        cnt = int((wrong_counts == k).sum())
-        print(f"  {k}/4 个模型判错: {cnt:3d} 条 ({cnt / len(y_test) * 100:5.1f}%)")
+    print("\n[2.1 200 条测试样本的错误一致性分布 (6 大非线性模型)]")
+    for k in range(7):
+        cnt = int((wrong_counts_6 == k).sum())
+        print(f"  {k}/6 个模型判错: {cnt:3d} 条 ({cnt / len(y_test) * 100:5.1f}%)")
 
     hard_cols = [
         "spindle_rpm",
@@ -337,9 +387,9 @@ def main() -> None:
         "axial_shift_mm",
     ]
 
-    print("\n[2.2 被 >= 3 个模型共同判错的测试样本明细 (4/4 全错优先)]")
+    print("\n[2.2 被 >= 3/6 个模型共同判错的测试样本明细 (6/6 全错优先)]")
     header = (
-        f"{'CSVRow':>6} {'Wrong':>5} {'True':>4} {'MLP/2A/2B/RF':>12} "
+        f"{'CSVRow':>6} {'Wrong':>5} {'True':>4} {'MLP/2A/2B/RF/5A/5B':>18} "
         f"{'RPM':>7} {'Torque':>7} {'Vib':>6} {'Kurt':>6} {'Temp':>6} "
         f"{'LubeP':>6} {'Debris':>7} {'Axial':>9} {'LubeDev':>8} {'AxDev':>9}"
     )
@@ -347,15 +397,18 @@ def main() -> None:
     print("-" * len(header))
 
     hard_indices = sorted(
-        np.where(wrong_counts >= 3)[0].tolist(),
-        key=lambda i: (-int(wrong_counts[i]), int(test_idx[i].item())),
+        np.where(wrong_counts_6 >= 3)[0].tolist(),
+        key=lambda i: (-int(wrong_counts_6[i]), int(test_idx[i].item())),
     )
     for i in hard_indices:
         csv_row = int(test_idx[i].item())
-        preds_str = f"{pred_mlp[i]}/{pred_2a[i]}/{pred_2b[i]}/{pred_rf[i]}"
+        preds_str = (
+            f"{pred_mlp[i]}/{pred_2a[i]}/{pred_2b[i]}/"
+            f"{pred_rf[i]}/{pred_5a[i]}/{pred_5b[i]}"
+        )
         vals = {n: float(X_test_raw[i, col_idx[n]]) for n in hard_cols}
         print(
-            f"{csv_row:06d} {wrong_counts[i]:>3d}/4 {int(y_test[i]):>4d} {preds_str:>12} "
+            f"{csv_row:06d} {wrong_counts_6[i]:>3d}/6 {int(y_test[i]):>4d} {preds_str:>18} "
             f"{vals['spindle_rpm']:>7.0f} {vals['load_torque_nm']:>7.2f} "
             f"{vals['vibration_rms_g']:>6.3f} {vals['hf_kurtosis']:>6.3f} "
             f"{vals['bearing_temp_c']:>6.2f} {vals['lube_pressure_kpa']:>6.1f} "

@@ -44,15 +44,15 @@ FEATURE_MODE = "residual"  # 可选 "basic" 或 "residual"
 
 
 def fit_residual_baselines(X_train: np.ndarray, feature_names: list[str]) -> dict:
-    """仅在训练集上拟合正常物理基准线，严禁接触 Val / Test（防止数据泄漏）。"""
+    """仅在全量训练集 X_train 上拟合全局线性基线（含故障样本，严禁接触 Val / Test 防止泄漏）。"""
     col = {name: X_train[:, i] for i, name in enumerate(feature_names)}
     power_proxy = col["spindle_rpm"] * col["load_torque_nm"]
 
-    # 中图：用 [rpm, torque, power_proxy] 拟合正常油压中线 P_mid
+    # 中图：用全量训练集 [rpm, torque, power_proxy] 拟合油压全局线性基线 P_mid
     X_lube = np.column_stack([col["spindle_rpm"], col["load_torque_nm"], power_proxy])
     reg_lube = LinearRegression().fit(X_lube, col["lube_pressure_kpa"])
 
-    # 左图：用 bearing_temp_c 拟合轴向热膨胀中线
+    # 左图：用全量训练集 bearing_temp_c 拟合轴向位移全局线性基线
     X_axial = col["bearing_temp_c"][:, None]
     reg_axial = LinearRegression().fit(X_axial, col["axial_shift_mm"])
 
@@ -109,7 +109,7 @@ def build_2b_features(
             "axial_dev_sq": axial_dev ** 2,
             "rpm_sq": col["spindle_rpm"] ** 2,
             "rpm_x_vib": col["spindle_rpm"] * col["vibration_rms_g"],
-            # Class 3：扣掉工况基准后的油压偏离残差
+            # Class 3：相对于训练集全局线性基线的油压偏离残差
             "power_proxy": power_proxy,
             "lube_p_dev": lube_p_dev,
             "lube_p_dev_sq": lube_p_dev ** 2,

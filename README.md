@@ -77,7 +77,7 @@ To guarantee a **strictly fair apples-to-apples comparison**, every experiment s
 2. **Train-Only Fitting**:
    - Z-score mean and std (`Logistic_Regression.py`, `Neural_network.py`) are computed solely on `X_train`, then applied to `Val` / `Test`;
    - Degree-2 `PolynomialFeatures` and secondary `StandardScaler` (`Polynomial/2A.py`) are `fit` solely on `X_train`;
-   - `2B` physical baseline regressors (`reg_lube`, `reg_axial`) in both `Polynomial/2B.py` and `Trees/GBDT.py` (Experiment `5B`) are fit strictly on `X_train_np`, with `Val` / `Test` receiving `predict` only;
+   - `2B` residual linear baseline regressors (`reg_lube`, `reg_axial`) in both `Polynomial/2B.py` and `Trees/GBDT.py` (Experiment `5B`, imported by `ablation_and_error_analysis.py`) are fit as **full-training-set global linear baselines** strictly on `X_train_np` (including fault samples; not filtered to `y == 0`), with `Val` / `Test` receiving `predict` only;
    - Tree models (`Single_Decision_tree.py`, `RandomForest.py`, `GBDT.py`) set `standardize=False` to preserve raw physical units and interpretable split thresholds.
 3. **Strict `Val` vs. `Test` Separation**: Hyperparameter grid search, `XGBoost` early stopping, validation permutation importance, and MLP best-checkpoint selection (`copy.deepcopy(model.state_dict())`) **only observe `Val Set`**. `Test Set` is touched exactly once after model selection.
 
@@ -95,7 +95,7 @@ To guarantee a **strictly fair apples-to-apples comparison**, every experiment s
 | [Trees/RandomForest.py](./Trees/RandomForest.py) | 300-tree RF tuning, MDI vs. Val permutation importance audit (`RF_feature_importances.png`), and humidity ablation |
 | [Trees/GBDT.py](./Trees/GBDT.py) | XGBoost grid search + early stopping (`5A`: 11D raw + Gain importance audit; `5B`: 20D `2B` physics-residual fusion) |
 | [Neural_network.py](./Neural_network.py) | Native PyTorch 3-layer MLP (`11→128→64→32→4` + `Dropout` + `AdamW` + Val Loss checkpointing) |
-| [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) | MLP standardization ablation (`std=True` vs. `False`) and Top-4 nonlinear model shared error-set attribution |
+| [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) | MLP standardization ablation (`std=True` vs. `False`) and 6-model (`MLP`/`2A`/`2B`/`RF`/`5A`/`5B`) shared error-set attribution |
 
 ---
 
@@ -206,34 +206,37 @@ Measured by [ablation_and_error_analysis.py](./ablation_and_error_analysis.py) w
 
 ### 5.3 Cross-Model Error Agreement & Shared Hard-Sample Attribution
 
-Error agreement distribution across the **Top-4 nonlinear models (`MLP`, `Poly 2A`, `Poly 2B`, `RF`)** on the 200 test samples:
+Error agreement distribution across all **6 nonlinear models (`MLP`, `Poly 2A`, `Poly 2B`, `RF`, `XGBoost 5A`, `XGBoost 5B`)** on the 200 test samples (reproduced via [ablation_and_error_analysis.py](./ablation_and_error_analysis.py), which directly imports the validation tuning routines from `Trees/RandomForest.py` and `Trees/GBDT.py`):
 
 | Models Wrong | Test Samples | Share | Interpretation |
 | :---: | :---: | :---: | :--- |
-| **`0/4` wrong** | **174** | **87.0%** | Consistently correct across all model families |
-| `1/4` wrong | 12 | 6.0% | Individual inductive-bias boundary differences |
-| `2/4` wrong | 5 | 2.5% | Moderate-difficulty borderline cases |
-| `3/4` wrong | 3 | 1.5% | Heavily overlapping edge cases |
-| **`4/4` wrong** | **6** | **3.0%** | **Likely irreducible overlap (Bayes error region)** |
+| **`0/6` wrong** | **173** | **86.5%** | Consistently correct across all 6 nonlinear models |
+| `1/6` wrong | 9 | 4.5% | Isolated single-model boundary difference |
+| `2/6` wrong | 6 | 3.0% | Minor family preference difference |
+| `3/6` wrong | 4 | 2.0% | Split borderline cases across model families |
+| `4/6` wrong | 0 | 0.0% | — |
+| `5/6` wrong | 2 | 1.0% | Heavily overlapping edge cases |
+| **`6/6` wrong** | **6** | **3.0%** | **Likely irreducible overlap (Bayes error region)** |
 
-The **9 samples misclassified by `≥ 3/4` models** (from [ablation_and_error_analysis.py](./ablation_and_error_analysis.py)):
+The **12 samples misclassified by `≥ 3/6` models** (ordered by agreement count, `6/6` first):
 
-| CSV Row | Wrong | True | `MLP/2A/2B/RF` | `RPM` | `Torque` | `Vib` | `Kurt` | `Temp` | `LubeP` | `Debris` | `Axial` | `LubeDev` | `AxDev` |
+| CSV Row | Wrong | True | `MLP/2A/2B/RF/5A/5B` | `RPM` | `Torque` | `Vib` | `Kurt` | `Temp` | `LubeP` | `Debris` | `Axial` | `LubeDev` | `AxDev` |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `000334` | **4/4** | 2 | `0/0/0/0` | 3889 | 31.87 | 0.936 | 3.284 | 44.78 | 170.9 | 57.67 | `+0.00025` | `-51.3` | `+0.00291` |
-| `000511` | **4/4** | 2 | `0/0/0/0` | 5279 | 50.59 | 0.706 | 5.434 | 46.58 | 186.5 | 44.79 | `+0.00026` | `-55.5` | `+0.00240` |
-| `000629` | **4/4** | 0 | `1/1/1/1` | 2379 | 75.24 | 0.516 | **6.339** | 42.06 | 231.0 | 48.77 | `-0.00831` | `+3.4` | `-0.00486` |
-| `000705` | **4/4** | 3 | `0/0/0/0` | 13262 | **10.38** | 1.956 | 2.291 | 42.70 | 290.5 | 41.49 | `-0.00852` | **`+58.5`** | `-0.00526` |
-| `001594` | **4/4** | 1 | `0/0/0/0` | 5920 | 62.51 | 1.303 | 5.508 | 52.08 | 210.9 | **31.59** | `+0.00582` | `-45.1` | `+0.00638` |
-| `001675` | **4/4** | 0 | `1/1/1/1` | 8944 | 16.03 | 1.811 | **6.046** | 47.40 | 228.1 | 40.60 | `+0.00091` | `-1.0` | `+0.00282` |
-| `000058` | 3/4 | 2 | `0/2/0/0` | 4147 | 59.64 | 1.289 | 3.443 | 47.77 | 231.2 | 36.18 | `-0.00839` | `-7.1` | `-0.00659` |
-| `001207` | 3/4 | 0 | `1/0/1/1` | 10365 | 81.94 | 2.460 | **6.749** | 58.09 | 298.9 | 68.70 | `+0.00235` | `-23.8` | `+0.00118` |
-| `001436` | 3/4 | 1 | `0/0/0/1` | 2046 | 73.28 | 0.824 | 6.288 | 35.32 | 217.0 | 37.67 | `+0.00179` | `-6.5` | `+0.00718` |
+| `000334` | **6/6** | 2 | `0/0/0/0/0/0` | 3889 | 31.87 | 0.936 | 3.284 | 44.78 | 170.9 | 57.67 | `+0.00025` | `-51.3` | `+0.00291` |
+| `000511` | **6/6** | 2 | `0/0/0/0/0/0` | 5279 | 50.59 | 0.706 | 5.434 | 46.58 | 186.5 | 44.79 | `+0.00026` | `-55.5` | `+0.00240` |
+| `000629` | **6/6** | 0 | `1/1/1/1/1/1` | 2379 | 75.24 | 0.516 | **6.339** | 42.06 | 231.0 | 48.77 | `-0.00831` | `+3.4` | `-0.00486` |
+| `000705` | **6/6** | 3 | `0/0/0/0/0/0` | 13262 | **10.38** | 1.956 | 2.291 | 42.70 | 290.5 | 41.49 | `-0.00852` | **`+58.5`** | `-0.00526` |
+| `001594` | **6/6** | 1 | `0/0/0/0/0/0` | 5920 | 62.51 | 1.303 | 5.508 | 52.08 | 210.9 | **31.59** | `+0.00582` | `-45.1` | `+0.00638` |
+| `001675` | **6/6** | 0 | `1/1/1/1/1/1` | 8944 | 16.03 | 1.811 | **6.046** | 47.40 | 228.1 | 40.60 | `+0.00091` | `-1.0` | `+0.00282` |
+| `000058` | 5/6 | 2 | `0/2/0/0/0/0` | 4147 | 59.64 | 1.289 | 3.443 | 47.77 | 231.2 | 36.18 | `-0.00839` | `-7.1` | `-0.00659` |
+| `001207` | 5/6 | 0 | `1/0/1/1/1/1` | 10365 | 81.94 | 2.460 | **6.749** | 58.09 | 298.9 | 68.70 | `+0.00235` | `-23.8` | `+0.00118` |
+| `000548` | 3/6 | 1 | `1/2/2/1/2/1` | 5847 | 51.95 | 0.763 | 6.598 | 39.57 | 241.7 | 29.98 | `+0.01224` | `-5.6` | `+0.01640` |
+| `001186` | 3/6 | 1 | `0/1/1/0/1/0` | 2835 | 51.16 | 0.706 | 5.105 | 49.46 | 235.7 | 90.09 | `-0.00328` | `+11.9` | `-0.00197` |
+| `001436` | 3/6 | 1 | `0/0/0/1/1/1` | 2046 | 73.28 | 0.824 | 6.288 | 35.32 | 217.0 | 37.67 | `+0.00179` | `-6.5` | `+0.00718` |
+| `001812` | 3/6 | 2 | `2/0/2/0/0/2` | 9481 | 72.28 | 2.203 | 2.920 | 51.90 | 322.5 | 49.27 | `+0.01360` | `+22.1` | `+0.01421` |
 
-> *Cross-check: Both `XGBoost 5A` and `XGBoost 5B` make the **exact same predictions** on all 6 `4/4` hard samples (`0/0/1/0/0/1`), while correctly classifying the 3/4 borderline sample `001436` (`Class 1`)—further confirming those 6 samples lie in the single-frame Bayes overlap zone.*
-
-**Physical attribution of the 6 universally misclassified samples reveals three overlapping boundaries**:
-1. **Normal transient cutting impacts vs. early micro-pitting (`CSV 0629`, `1675`, and 3/4 case `1207`)**: True `0 (Normal)`, yet elevated kurtosis (`6.05 ~ 6.75`) with modest debris (`40.6 ~ 68.7 ppm`) places them squarely inside the early `Class 1` feature zone for any static single-frame snapshot.
+**Physical attribution of the 6 universally misclassified (`6/6`) samples reveals three overlapping boundaries** (while split `3/6` samples highlight inductive-bias differences, e.g., `001436` is caught by all three tree models `RF`/`5A`/`5B` and missed by `MLP`/`2A`/`2B`, whereas `001812` is caught by `MLP` and the residual models `2B`/`5B`):
+1. **Normal transient cutting impacts vs. early micro-pitting (`CSV 0629`, `1675`, and 5/6 case `1207`)**: True `0 (Normal)`, yet elevated kurtosis (`6.05 ~ 6.75`) with modest debris (`40.6 ~ 68.7 ppm`) places them squarely inside the early `Class 1` feature zone for any static single-frame snapshot.
 2. **Weak low-speed imbalance + noise cancelling axial displacement (`CSV 0334`, `0511`)**: True `2 (Rotor_Imbalance)`, but low RPM (`3,889 ~ 5,279`, centrifugal force $\propto \text{RPM}^2$) and measured `axial_shift_mm ≈ +0.00025 mm` push vibration and current back into normal operating ranges.
 3. **Mild pressure deviation at light load & nascent wear (`CSV 0705`, `1594`)**: `0705` (true `3`) runs at very low torque (`10.38 N·m`) with slight over-pressure (`LubeDev = +58.5 kPa`) before noticeable thermal/current drag appears; `1594` (true `1`) has low debris (`31.59 ppm`) and modest kurtosis (`5.51`) on the borderline between nascent wear and normal variance.
 
@@ -247,9 +250,9 @@ The **9 samples misclassified by `≥ 3/4` models** (from [ablation_and_error_an
 
 | Deployment Scenario | Recommended Model | Selection Rationale | Required Operational Safeguards |
 | :--- | :--- | :--- | :--- |
-| **Balanced performance & dual fault-class recall** | **XGBoost 5B (20D physics residuals)** | Highest point estimate (`Test Macro-F1 = 0.9427`, `Val Macro-F1 = 0.9215`, `Test Acc = 94.00%`); strong recall on both `Class 1` (`95.45%`) & `Class 3` (`95.83%`) using 228 shallow trees | Refit `reg_lube` and `reg_axial` healthy-spindle baselines after major mechanical overhauls or part swaps |
+| **Balanced performance & dual fault-class recall** | **XGBoost 5B (20D physics residuals)** | Highest point estimate (`Test Macro-F1 = 0.9427`, `Val Macro-F1 = 0.9215`, `Test Acc = 94.00%`); strong recall on both `Class 1` (`95.45%`) & `Class 3` (`95.83%`) using 228 shallow trees | Benchmark fits global linear baselines on full `X_train`; in production (especially under asymmetric faults), fit/refit `reg_lube` and `reg_axial` on healthy-spindle calibration data (`y == 0`) |
 | **End-to-end neural / probability calibration** | **3-Layer PyTorch MLP** | No manual feature engineering; lowest `Test Loss` (`0.1902`) and `Val Loss` (`0.1597`); comparable `Test Macro-F1` (`0.9381`) with `Class 3` Recall `95.83%` | Enforce strict versioning of online Z-score scaler stats (see Section 5.1 collapse warning); monitor input drift |
-| **Edge PLC / extreme compactness & interpretability** | **2B Physics-Residual LR** | Only **20 features & 84 parameters** (<0.7% of MLP), easily compiled to a few lines of C on a PLC; transparent physical weights; `Class 3` Recall `95.83%` | Maintain `reg_lube` and `reg_axial` healthy-state baseline calibrations identically to `5B` |
+| **Edge PLC / extreme compactness & interpretability** | **2B Physics-Residual LR** | Only **20 features & 84 parameters** (<0.7% of MLP), easily compiled to a few lines of C on a PLC; transparent physical weights; `Class 3` Recall `95.83%` | Maintain `reg_lube` and `reg_axial` baseline calibrations identically to `5B` (prefer healthy-only `y == 0` in production) |
 | **Zero-feature-engineering / rapid & noisy delivery** | **XGBoost 5A (11D)** / **10D RF (no humidity)** | No scaling or residual baselines required; `XGBoost 5A` reaches `0.9400` raw (`Class 3` Precision `100.00%`); `10D RF` achieves `95.45%` Recall on `Class 1` | Pair `RF` with a rule-based threshold fallback for `Class 3`; humidity can also be dropped from `5A` to reduce sensor cost |
 
 ### 6.2 Next Steps & Research Roadmap
