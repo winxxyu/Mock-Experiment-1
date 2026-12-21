@@ -294,4 +294,10 @@ python ablation_and_error_analysis.py
 
 ---
 
+## AI-Assisted Learning Disclosure
+
+This project was created as a hands-on exercise to apply, test, and reinforce my machine learning fundamentals—identifying gaps through end-to-end experimentation rather than relying solely on passive study. AI tools were extensively used during development, including implementing core code modules (such as `utils.py`, EDA scripts, and tree-based model scripts), assisting with parts of the remaining scripts, brainstorming benchmark design, plotting, and refining documentation. All experiments were executed locally, and I have reviewed, reproduced, and worked through the methodology, code, and reported results to ensure I understand them.
+
+---
+
 *All reported metrics are produced under the same stratified split protocol (`SEED=42`, `Train=1,600 / Val=200 / Test=200`) and are fully reproducible across platforms.*
